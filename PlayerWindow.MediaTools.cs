@@ -50,6 +50,14 @@ internal sealed partial class PlayerWindow
         var subtitles = TrackMenu("자막", "sub", "sid");
         subtitles.DropDownItems.Add(new ToolStripSeparator());
         AddAction(subtitles, "외부 자막 열기…", () => BeginInvoke(() => Try(OpenSubtitles)));
+        var liveKorean = new ToolStripMenuItem("실시간 한국어 자막") { Enabled = CanGenerateKoreanCaptions || koreanCaptions is not null };
+        foreach (var provider in new[] { CaptionProvider.OpenAI, CaptionProvider.Claude })
+        {
+            var option = AddAction(liveKorean, provider.ToString(),
+                () => BeginInvoke(() => Try(() => ToggleKoreanCaptions(provider))));
+            option.Checked = koreanCaptions?.Provider == provider;
+        }
+        subtitles.DropDownItems.Add(liveKorean);
         double delay = player?.Number("sub-delay") ?? 0;
         var sync = new ToolStripMenuItem($"자막 싱크 ({delay:+0.0;-0.0;0.0}초)");
         AddAction(sync, "0.1초 늦추기", () => SetSubtitleDelay(delay + 0.1));
@@ -274,6 +282,7 @@ internal sealed partial class PlayerWindow
         if (folderVideos.Length == 0)
         {
             SavePosition();
+            StopKoreanCaptions();
             player?.Command("stop");
             loaded = false;
             playOnLoad = false;
@@ -326,6 +335,7 @@ internal sealed partial class PlayerWindow
             throw new InvalidOperationException("재생 목록에 열 수 있는 파일이 없습니다.");
         failedFiles.Clear();
         OpenMedia(entries[0], Path.GetFileName(entries[0]), repeat: entries.Length == 1);
+        folderPlaylist = null;
         folderVideos = entries;
         folderIndex = 0;
         RefreshPlaylist();

@@ -22,6 +22,9 @@ internal sealed partial class PlayerWindow
         public bool Repeat { get; set; }
         public string? Selected { get; set; }
         public string[] Playlist { get; set; } = [];
+        public string? PlaylistFolder { get; set; }
+        public bool PlaylistFolderIncludesPhotos { get; set; }
+        public string[]? KnownPlaylistFiles { get; set; }
         public List<string> Recent { get; set; } = [];
         public List<string> Favorites { get; set; } = [];
     }
@@ -48,6 +51,9 @@ internal sealed partial class PlayerWindow
         session.Slideshow = slideshowSeconds;
         session.Repeat = repeatVideo;
         session.Playlist = folderVideos;
+        session.PlaylistFolder = folderPlaylist?.Directory;
+        session.PlaylistFolderIncludesPhotos = folderPlaylist?.IncludePhotos == true;
+        session.KnownPlaylistFiles = folderPlaylist?.KnownFiles;
         session.Selected = folderIndex >= 0 && folderIndex < folderVideos.Length ? folderVideos[folderIndex] : null;
         if (player is { } current)
         {
@@ -74,6 +80,8 @@ internal sealed partial class PlayerWindow
         if (path is not null || folderVideos.Length != 0)
             return;
         folderVideos = session.Playlist.Where(item => item is not null && Path.IsPathFullyQualified(item)).ToArray();
+        if (session.PlaylistFolder is { } directory && Path.IsPathFullyQualified(directory))
+            folderPlaylist = new FolderPlaylist(directory, session.PlaylistFolderIncludesPhotos, session.KnownPlaylistFiles ?? []);
         if (folderVideos.Length == 0)
             return;
         int selected = Array.IndexOf(folderVideos, session.Selected);
@@ -123,6 +131,7 @@ internal sealed partial class PlayerWindow
     {
         var url = new Uri(source);
         OpenMedia(source, $"{url.Scheme.ToUpperInvariant()} · {url.Host}", repeat: false);
+        folderPlaylist = null;
         folderVideos = [];
         folderIndex = -1;
         failedFiles.Clear();

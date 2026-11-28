@@ -2,7 +2,8 @@ param(
     [string]$Wix = (Join-Path $PSScriptRoot '../obj/wix314'),
     [switch]$SkipIceValidation,
     [string]$StagePath = 'obj/installer-payload',
-    [string]$Dotnet = 'dotnet'
+    [string]$Dotnet = 'dotnet',
+    [string]$MsiName = 'KoView-x64.msi'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -29,5 +30,5 @@ $object = Join-Path $stage 'KoVideo.wixobj'
 & (Join-Path $Wix 'candle.exe') -nologo -arch x64 "-dPayload=$stage" "-dIcon=$(Join-Path $root 'Assets/KoVideo.ico')" -out $object $source
 if ($LASTEXITCODE) { throw 'MSI compilation failed.' }
 [string[]]$validation = if ($SkipIceValidation) { '-sval' }
-& (Join-Path $Wix 'light.exe') -nologo @validation -out (Join-Path $dist 'KoView-x64.msi') $object
+& (Join-Path $Wix 'light.exe') -nologo @validation -out (Join-Path $dist $MsiName) $object
 if ($LASTEXITCODE) { throw 'MSI linking failed.' }

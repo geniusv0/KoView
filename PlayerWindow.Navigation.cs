@@ -97,13 +97,19 @@ internal sealed partial class PlayerWindow
         };
     }
 
+    private bool HasPlaylistNavigation => folderVideos.Length > 1 || (folderVideos.Length == 1 && folderIndex < 0);
+
+    private int AdjacentPlaylistIndex(int direction) => folderIndex < 0
+        ? (direction < 0 ? folderVideos.Length - 1 : 0)
+        : (folderIndex + direction + folderVideos.Length) % folderVideos.Length;
+
     private void NavigateFile(int direction)
     {
-        if (!loaded || folderVideos.Length < 2)
+        if (!loaded || !HasPlaylistNavigation)
             return;
         held = Keys.None;
         HideFileNavigation();
-        PlayPlaylistItem((folderIndex + direction + folderVideos.Length) % folderVideos.Length);
+        PlayPlaylistItem(AdjacentPlaylistIndex(direction));
     }
 
     private void HideFileNavigation()
@@ -114,7 +120,7 @@ internal sealed partial class PlayerWindow
 
     private void UpdateFileNavigation()
     {
-        if (previousOverlay is null || nextOverlay is null || !loaded || folderVideos.Length < 2 || desktop is not null ||
+        if (previousOverlay is null || nextOverlay is null || !loaded || !HasPlaylistNavigation || desktop is not null ||
             resizingWindow || dragging || settingsMenu is not null ||
             !(ContainsFocus || previousOverlay.ContainsFocus || nextOverlay.ContainsFocus) ||
             WindowState == FormWindowState.Minimized || OwnedForms.Any(window => window.Modal))

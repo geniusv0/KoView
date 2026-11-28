@@ -184,6 +184,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             SavePosition();
             SaveSession();
             timer.Dispose();
+            StopKoreanCaptions();
             Application.RemoveMessageFilter(this);
             player?.Dispose();
             desktop?.Dispose();
@@ -255,24 +256,16 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             throw new InvalidOperationException("파일을 찾을 수 없습니다.");
         string fullPath = Path.GetFullPath(file);
         bool includePhotos = IsPhoto(fullPath);
-        string[] entries;
-        try
-        {
-            entries = Directory.EnumerateFiles(Path.GetDirectoryName(fullPath)!)
-                .Where(candidate => (VideoExtensions.Contains(Path.GetExtension(candidate)) ||
-                    (includePhotos && IsPhoto(candidate))) &&
-                    !string.Equals(candidate, fullPath, StringComparison.OrdinalIgnoreCase))
-                .Append(fullPath)
-                .OrderBy(Path.GetFileName, Comparer<string?>.Create(StrCmpLogicalW))
-                .ToArray();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            entries = [fullPath];
-        }
+        string directory = Path.GetDirectoryName(fullPath)!;
+        string[] discovered = ScanPlaylistFolder(directory, includePhotos) ?? [];
+        string[] entries = discovered.Where(candidate => !PlaylistPathComparer.Equals(candidate, fullPath))
+            .Append(fullPath)
+            .OrderBy(Path.GetFileName, Comparer<string?>.Create(StrCmpLogicalW))
+            .ToArray();
         failedFiles.Clear();
         OpenMedia(fullPath, Path.GetFileName(fullPath));
         folderVideos = entries;
+        folderPlaylist = new FolderPlaylist(directory, includePhotos, discovered);
         folderIndex = Array.IndexOf(entries, fullPath);
         RefreshPlaylist();
     }
@@ -316,6 +309,11 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         failedFiles.Clear();
         OpenMedia(videos[0], Path.GetFileName(videos[0]), repeat: videos.Length == 1);
         folderVideos = videos;
+        string directory = Path.GetDirectoryName(videos[0])!;
+        bool includePhotos = videos.Any(IsPhoto);
+        folderPlaylist = videos.All(file => PlaylistPathComparer.Equals(Path.GetDirectoryName(file), directory))
+            ? new FolderPlaylist(directory, includePhotos, ScanPlaylistFolder(directory, includePhotos) ?? [])
+            : null;
         folderIndex = 0;
         RefreshPlaylist();
     }
@@ -400,6 +398,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
     private void LoadPlayback(string source, string title, bool? repeat, string? start)
     {
+        StopKoreanCaptions();
         SavePosition();
         if (player is null)
         {
@@ -453,6 +452,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
     private void UpdatePlayback()
     {
+        UpdateFolderPlaylist();
         UpdateFileNavigation();
         Point cursorPosition = Cursor.Position;
         if (autoHideChrome && desktop is null && !fullscreen && !resizingWindow && cursorPosition != lastCursorPosition &&
@@ -539,7 +539,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             }
         }
 
-        if (loaded && !repeatVideo && folderVideos.Length > 1 && player.Flag("eof-reached"))
+        if (loaded && !repeatVideo && HasPlaylistNavigation && player.Flag("eof-reached"))
         {
             TryNextPlaylistItem();
             return;
@@ -550,6 +550,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
         double positionNow = player.Number("time-pos");
         double duration = player.Number("duration");
+        if (koreanCaptions is not null)
+            UpdateKoreanCaptions(player, positionNow, duration);
         bool seekable = loaded && player.Flag("seekable");
         timeline.Enabled = seekable;
         if (!dragging)
@@ -642,8 +644,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
                 {
                     if (loaded && IsPhoto(path))
                     {
-                        if (folderVideos.Length > 1)
-                            PlayPlaylistItem((folderIndex + (key == Keys.Left ? -1 : 1) + folderVideos.Length) % folderVideos.Length);
+                        if (HasPlaylistNavigation)
+                            PlayPlaylistItem(AdjacentPlaylistIndex(key == Keys.Left ? -1 : 1));
                         return;
                     }
                     if (loaded && Environment.TickCount64 >= nextJump)
@@ -843,7 +845,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             list.Items.Add(marker + name);
         }
         if (folderVideos.Length == 0)
-            list.Items.Add(path is null ? "재생 목록이 비어 있습니다." : "▶  " + caption.Text);
+            list.Items.Add(path is null || folderPlaylist is not null ? "재생 목록이 비어 있습니다." : "▶  " + caption.Text);
         else if (path is not null)
             list.SelectedIndex = visiblePlaylist.IndexOf(folderIndex);
         list.EndUpdate();
@@ -887,6 +889,10 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         }
         menu.Items.Add(slideshow);
         AddPlaybackMenus(menu);
+        bool captionToolsInstalled = CaptionToolsInstaller.Default.Installed is not null;
+        menu.Items.Add(captionToolsInstalled ? "자막 도구 설치됨" : "자막 도구 설치…", null,
+            (_, _) => BeginInvoke(() => Try(ShowCaptionToolsInstaller))).Enabled = !captionToolsInstalled;
+        menu.Items.Add("자막 API 키 설정…", null, (_, _) => BeginInvoke(() => Try(ShowCaptionApiKeySettings)));
         AddHistoryMenus(menu);
         menu.Items.Add("현재 프레임 PNG 저장…", null, (_, _) => BeginInvoke(() => Try(SaveFrame))).Enabled =
             loaded && player?.Number("dwidth") > 0;
