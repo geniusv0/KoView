@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace KoVideo;
 
@@ -8,31 +9,115 @@ internal sealed record KoreanCaption(double Start, double End, string Text);
 
 internal sealed class KoreanCaptionGenerator : IDisposable
 {
+    private const int CachedWindowLimit = 8;
+    private const string SoundLabel = """
+        (?: (?:audience\s+|crowd\s+|관객\s*)?
+            (?:laughter|laughs?|laughing|chuckles?|giggles?|웃음|웃음소리|웃는\ 소리)
+          | sighs? | sighing | breath(?:ing)? | inhales? | exhales? | silence | pause | music | applause | noise
+          | no\ speech | no\ spoken\ words | inaudible | 말이\ 없음 | 숨소리 | 한숨 | 침묵 | 무음 | 음악 | 박수 | 잡음
+          | 笑い声 | 笑い | 笑 | ため息 | 無音 | 拍手 | 音楽 | 笑声 | 叹气 | 掌声 | 音乐 )
+        """;
+    private static readonly Regex SoundOnly = new($$"""
+        \A(?:
+            [\s.,…~!?·♪♫♬]+
+          | (?:ha[ .,!?]*){2,} | (?:he[ .,!?]*){2,} | [ㅋㅎ]{2,} | [哈呵]{2,} | (?:ハハ|はは)+
+          | [\[(（【<*]\s*{{SoundLabel}}(?:\s*[,;/]\s*{{SoundLabel}})*\s*[\])）】>*]
+        )*\z
+        """, RegexOptions.IgnorePatternWhitespace | RegexOptions.IgnoreCase |
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
     private readonly CaptionTools tools;
     private readonly CaptionTranslator? translator;
+    private readonly Dictionary<CaptionWindow, Transcript> transcripts = new();
+    private readonly record struct CaptionWindow(string Source, int Stream, double Start, double Length);
+    private sealed record Transcript(KoreanCaption[] Captions, string? Language);
 
-    public KoreanCaptionGenerator(CaptionProvider provider, bool useGpu = false)
+    public KoreanCaptionGenerator(CaptionProvider provider, bool useGpu = false,
+        WhisperCaptionModel whisperModel = WhisperCaptionModel.Base, QwenCaptionModel qwenModel = QwenCaptionModel.FourB)
     {
         Provider = provider;
-        tools = CaptionToolsInstaller.Default.Installed
-            ?? new CaptionTools(FindTool("ffmpeg.exe"), FindTool("whisper-cli.exe"), ReadModelPath());
+        var installer = CaptionToolsInstaller.Default;
+        tools = installer.GetWhisperTools(whisperModel)
+            ?? (whisperModel == WhisperCaptionModel.Base
+                ? new CaptionTools(FindTool("ffmpeg.exe"), FindTool("whisper-cli.exe"), ReadModelPath())
+                : throw new InvalidOperationException($"설정의 ‘Whisper 음성 인식 모델’에서 {CaptionToolsInstaller.WhisperName(whisperModel)} 모델을 설치하세요."));
         if (provider == CaptionProvider.KoreanSpeech)
             return;
         translator = provider == CaptionProvider.Local
-            ? new CaptionTranslator((useGpu ? CaptionToolsInstaller.Default.GpuTranslation : CaptionToolsInstaller.Default.LocalTranslation)
-                ?? throw new InvalidOperationException(useGpu
-                    ? "설정 메뉴의 ‘로컬 번역 장치’에서 GPU 번역 도구를 설치하세요."
-                    : "설정 메뉴에서 ‘로컬 번역 설치…’를 먼저 선택하세요."))
+            ? new CaptionTranslator(installer.GetLocalTranslation(qwenModel, useGpu)
+                ?? throw new InvalidOperationException($"설정의 ‘Qwen 로컬 번역 모델’에서 {CaptionToolsInstaller.QwenName(qwenModel)}와 필요한 장치 도구를 설치하세요."))
             : new CaptionTranslator(provider);
     }
     public CaptionProvider Provider { get; }
     public void Dispose() => translator?.Dispose();
 
-    public async Task<KoreanCaption[]> GenerateAsync(string source, int stream, double start, double length,
-        CancellationToken cancellation)
+    public async Task<KoreanCaption[]> GenerateAsync(string source, int stream, double start, double windowLength,
+        double duration, CancellationToken cancellation)
     {
-        KoreanCaption[] captions;
-        string? sourceLanguage;
+        var target = new CaptionWindow(source, stream, start, Math.Min(windowLength, duration - start));
+        var transcript = await GetTranscriptAsync(target, cancellation).ConfigureAwait(false);
+        var captions = transcript.Captions;
+        if (captions.Length == 0 || transcript.Language == "ko")
+            return captions;
+
+        if (translator is null)
+            return captions.Where(caption => caption.Text.Any(character =>
+                character is >= '\uAC00' and <= '\uD7A3' or >= '\u1100' and <= '\u11FF' or >= '\u3130' and <= '\u318F')).ToArray();
+
+        double beforeStart = Math.Max(0, start - windowLength);
+        double afterStart = start + windowLength;
+        var before = await GetContextAsync(target with { Start = beforeStart, Length = start - beforeStart }, cancellation)
+            .ConfigureAwait(false);
+        var after = await GetContextAsync(target with { Start = afterStart, Length = Math.Min(windowLength, duration - afterStart) },
+            cancellation).ConfigureAwait(false);
+        return await translator.TranslateAsync(captions, cancellation, transcript.Language,
+            before.TakeLast(3).Select(caption => caption.Text).ToArray(),
+            after.Take(3).Select(caption => caption.Text).ToArray()).ConfigureAwait(false);
+    }
+
+    private async Task<KoreanCaption[]> GetContextAsync(CaptionWindow window, CancellationToken cancellation)
+    {
+        if (window.Length <= 0)
+            return [];
+        try
+        {
+            return (await GetTranscriptAsync(window, cancellation).ConfigureAwait(false)).Captions;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or JsonException)
+        {
+            return [];
+        }
+    }
+
+    private async Task<Transcript> GetTranscriptAsync(CaptionWindow window, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        lock (transcripts)
+        {
+            if (transcripts.TryGetValue(window, out var cached))
+                return cached;
+        }
+
+        var transcript = await TranscribeAsync(window, cancellation).ConfigureAwait(false);
+        if (translator is not null)
+        {
+            lock (transcripts)
+            {
+                if (!transcripts.ContainsKey(window) && transcripts.Count >= CachedWindowLimit)
+                {
+                    var farthest = transcripts.Keys.MaxBy(key => key.Source == window.Source && key.Stream == window.Stream
+                        ? Math.Abs(key.Start - window.Start) : double.PositiveInfinity);
+                    transcripts.Remove(farthest);
+                }
+                transcripts[window] = transcript;
+            }
+        }
+        return transcript;
+    }
+
+    private async Task<Transcript> TranscribeAsync(CaptionWindow window, CancellationToken cancellation)
+    {
+        var (source, stream, start, length) = window;
         var directory = Directory.CreateTempSubdirectory("KoView-captions-");
         try
         {
@@ -44,15 +129,15 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                 "-ar", "16000", "-c:a", "pcm_s16le", audio).ConfigureAwait(false);
 
             if (new FileInfo(audio).Length < 100)
-                return [];
+                return new([], null);
 
             await RunAsync(tools.Whisper, cancellation, "-m", tools.Model, "-l", "auto", "-oj", "-of", output, "-f", audio)
                 .ConfigureAwait(false);
             await using var file = File.OpenRead(output + ".json");
             using var transcript = await JsonDocument.ParseAsync(file, cancellationToken: cancellation).ConfigureAwait(false);
-            sourceLanguage = transcript.RootElement.TryGetProperty("result", out var result)
+            string? sourceLanguage = transcript.RootElement.TryGetProperty("result", out var result)
                 && result.TryGetProperty("language", out var language) ? language.GetString() : null;
-            captions = ReadCaptions(transcript.RootElement, start, length);
+            var captions = ReadCaptions(transcript.RootElement, start, length);
             if (sourceLanguage == "ja" && translator is not null &&
                 captions.Any(caption => caption.Text.Any(character => character is >= '\u3041' and <= '\u30FF')) &&
                 !captions.Any(caption => HasJapaneseKanji(caption.Text)))
@@ -68,6 +153,7 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                 if (hintedCaptions.Any(caption => HasJapaneseKanji(caption.Text)))
                     captions = hintedCaptions;
             }
+            return new(captions, sourceLanguage);
         }
         finally
         {
@@ -75,16 +161,9 @@ internal sealed class KoreanCaptionGenerator : IDisposable
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-
-        if (captions.Length == 0 || sourceLanguage == "ko")
-            return captions;
-
-        if (translator is null)
-            return captions.Where(caption => caption.Text.Any(character =>
-                character is >= '\uAC00' and <= '\uD7A3' or >= '\u1100' and <= '\u11FF' or >= '\u3130' and <= '\u318F')).ToArray();
-
-        return await translator.TranslateAsync(captions, cancellation, sourceLanguage).ConfigureAwait(false);
     }
+
+    internal static bool IsSoundOnly(string text) => SoundOnly.IsMatch(text);
 
     private static bool HasJapaneseKanji(string text) =>
         text.Any(character => character is >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF');
@@ -98,7 +177,7 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                 double to = Math.Clamp(offsets.GetProperty("to").GetDouble() / 1000, 0, length);
                 return new KoreanCaption(start + from, start + to, segment.GetProperty("text").GetString()?.Trim() ?? "");
             })
-            .Where(caption => caption.End > caption.Start && caption.Text.Length > 0)
+            .Where(caption => caption.End > caption.Start && !IsSoundOnly(caption.Text))
             .ToArray();
 
     internal static async Task RunAsync(string tool, CancellationToken cancellation, params string[] arguments)
@@ -138,12 +217,12 @@ internal sealed class KoreanCaptionGenerator : IDisposable
     {
         string? file = Environment.GetEnvironmentVariable("KOVIEW_WHISPER_MODEL");
         if (file is null || !Path.IsPathFullyQualified(file) || !File.Exists(file))
-            throw new InvalidOperationException("설정 메뉴에서 ‘자막 도구 설치…’를 선택해 Whisper 모델을 설치하세요.");
+            throw new InvalidOperationException("설정의 ‘Whisper 음성 인식 모델’에서 Base 모델을 설치하세요.");
         return file;
     }
 
     private static string FindTool(string name) => FindToolPath(name)
-        ?? throw new InvalidOperationException($"{name} 파일이 필요합니다. 설정 메뉴에서 ‘자막 도구 설치…’를 선택하세요.");
+        ?? throw new InvalidOperationException($"{name} 파일이 필요합니다. 설정의 ‘Whisper 음성 인식 모델’에서 모델을 설치하세요.");
 
     private static string? FindToolPath(string name)
     {

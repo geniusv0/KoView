@@ -902,13 +902,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         }
         menu.Items.Add(slideshow);
         AddPlaybackMenus(menu);
-        bool captionToolsInstalled = CaptionToolsInstaller.Default.Installed is not null;
-        menu.Items.Add(captionToolsInstalled ? "자막 도구 설치됨" : "자막 도구 설치…", null,
-            (_, _) => BeginInvoke(() => Try(() => ShowCaptionToolsInstaller()))).Enabled = !captionToolsInstalled;
-        bool localTranslationInstalled = captionToolsInstalled && CaptionToolsInstaller.Default.LocalTranslation is not null;
-        menu.Items.Add(localTranslationInstalled ? "로컬 번역 설치됨" : "로컬 번역 설치…", null,
-            (_, _) => BeginInvoke(() => Try(() => ShowCaptionToolsInstaller(localTranslation: true))))
-            .Enabled = !localTranslationInstalled;
+        AddCaptionModelMenus(menu);
         AddLocalTranslationDeviceMenu(menu);
         menu.Items.Add("자막 API 키 설정…", null, (_, _) => BeginInvoke(() => Try(ShowCaptionApiKeySettings)));
         AddHistoryMenus(menu);

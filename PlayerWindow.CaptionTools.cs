@@ -2,6 +2,57 @@ namespace KoVideo;
 
 internal sealed partial class PlayerWindow
 {
+    private void AddCaptionModelMenus(ContextMenuStrip menu)
+    {
+        var installer = CaptionToolsInstaller.Default;
+        var whisper = new ToolStripMenuItem("Whisper 음성 인식 모델");
+        foreach (var model in Enum.GetValues<WhisperCaptionModel>())
+        {
+            string label = CaptionToolsInstaller.WhisperName(model);
+            string action = installer.GetWhisperTools(model) is null ? $" 설치… ({WhisperDownloadSize(model)})" : "";
+            AddAction(whisper, $"{label}{action}", () => BeginInvoke(() => Try(() => SetWhisperModel(model))))
+                .Checked = session.WhisperModel == model;
+        }
+        menu.Items.Add(whisper);
+
+        var qwen = new ToolStripMenuItem("Qwen 로컬 번역 모델");
+        foreach (var model in new[] { QwenCaptionModel.FourB, QwenCaptionModel.EightB })
+        {
+            string label = CaptionToolsInstaller.QwenName(model);
+            string action = installer.GetLocalTranslation(model, session.LocalTranslationUseGpu) is null
+                ? $" 설치… ({QwenDownloadSize(model)})" : "";
+            AddAction(qwen, $"{label}{action}", () => BeginInvoke(() => Try(() => SetQwenModel(model))))
+                .Checked = session.QwenModel == model;
+        }
+        menu.Items.Add(qwen);
+    }
+
+    private void SetWhisperModel(WhisperCaptionModel model)
+    {
+        var installer = CaptionToolsInstaller.Default;
+        string label = CaptionToolsInstaller.WhisperName(model);
+        if (installer.GetWhisperTools(model) is null &&
+            !ShowCaptionToolsInstaller($"Whisper {label} 설치",
+                $"Whisper {label} 모델 파일은 약 {WhisperDownloadSize(model)}입니다.",
+                (progress, token) => installer.InstallAsync(progress, token, model)))
+            return;
+        if (session.WhisperModel == model)
+            return;
+        session.WhisperModel = model;
+        SaveSession();
+        RestartCaptionProvider(koreanCaptions?.Provider);
+    }
+
+    private void SetQwenModel(QwenCaptionModel model)
+    {
+        if (!EnsureLocalTranslation(model, session.LocalTranslationUseGpu) || session.QwenModel == model)
+            return;
+        session.QwenModel = model;
+        SaveSession();
+        if (koreanCaptions?.Provider == CaptionProvider.Local)
+            RestartCaptionProvider(CaptionProvider.Local);
+    }
+
     private void AddLocalTranslationDeviceMenu(ContextMenuStrip menu)
     {
         var devices = new ToolStripMenuItem("로컬 번역 장치");
@@ -14,24 +65,52 @@ internal sealed partial class PlayerWindow
 
     private void SetLocalTranslationDevice(bool useGpu)
     {
-        if (useGpu && CaptionToolsInstaller.Default.GpuTranslation is null &&
-            !ShowCaptionToolsInstaller(localTranslation: true, useGpu: true))
+        if ((useGpu || koreanCaptions?.Provider == CaptionProvider.Local) &&
+            !EnsureLocalTranslation(session.QwenModel, useGpu))
             return;
         if (session.LocalTranslationUseGpu == useGpu)
             return;
         bool restart = koreanCaptions?.Provider == CaptionProvider.Local;
-        if (restart)
-            StopKoreanCaptions();
         session.LocalTranslationUseGpu = useGpu;
         SaveSession();
         if (restart)
-            ToggleKoreanCaptions(CaptionProvider.Local);
+            RestartCaptionProvider(CaptionProvider.Local);
     }
 
-    private bool ShowCaptionToolsInstaller(bool localTranslation = false, bool useGpu = false)
+    private void RestartCaptionProvider(CaptionProvider? provider)
+    {
+        if (provider is not { } active)
+            return;
+        StopKoreanCaptions();
+        ToggleKoreanCaptions(active);
+    }
+
+    private bool EnsureLocalTranslation(QwenCaptionModel model, bool useGpu)
     {
         var installer = CaptionToolsInstaller.Default;
-        string title = useGpu ? "GPU 번역 도구 설치" : localTranslation ? "로컬 번역 설치" : "자막 도구 설치";
+        var whisper = session.WhisperModel;
+        if (installer.GetLocalTranslation(model, useGpu) is not null && installer.GetWhisperTools(whisper) is not null)
+            return true;
+        string name = CaptionToolsInstaller.QwenName(model);
+        return ShowCaptionToolsInstaller($"{name} 설치",
+            $"{name}와 필요한 번역 도구를 준비합니다. 모델 파일은 약 {QwenDownloadSize(model)}입니다.",
+            (progress, token) => installer.InstallLocalTranslationAsync(progress, token, model, useGpu, whisper));
+    }
+
+    private static string WhisperDownloadSize(WhisperCaptionModel model) => model switch
+    {
+        WhisperCaptionModel.Small => "488 MB",
+        WhisperCaptionModel.Medium => "1.53 GB",
+        WhisperCaptionModel.LargeV3Turbo => "1.62 GB",
+        _ => "148 MB"
+    };
+
+    private static string QwenDownloadSize(QwenCaptionModel model) =>
+        model == QwenCaptionModel.EightB ? "5.03 GB" : "2.50 GB";
+
+    private bool ShowCaptionToolsInstaller(string title, string description,
+        Func<IProgress<(string Step, int? Percent)>, CancellationToken, Task> install)
+    {
         using var dialog = new Form
         {
             Text = title,
@@ -46,11 +125,7 @@ internal sealed partial class PlayerWindow
         using var cancellation = new CancellationTokenSource();
         var status = new Label
         {
-            Text = useGpu
-                ? $"Vulkan 번역 도구를 다운로드합니다 (약 {(installer.LocalTranslation is not null ? "37 MB" : installer.Installed is not null ? "2.6 GB" : "2.8 GB")})."
-                : localTranslation
-                ? $"Qwen3-4B와 로컬 번역 도구를 설치합니다 (약 {(installer.Installed is null ? "2.8" : "2.5")} GB)."
-                : "FFmpeg, Whisper, 다국어 모델을 다운로드합니다 (약 260 MB).",
+            Text = description,
             Bounds = new Rectangle(16, 16, 418, 29)
         };
         var bar = new ProgressBar { Bounds = new Rectangle(16, 53, 418, 18), Style = ProgressBarStyle.Marquee };
@@ -88,12 +163,8 @@ internal sealed partial class PlayerWindow
             });
             try
             {
-                await Task.Run(() => useGpu ? installer.InstallGpuTranslationAsync(progress, cancellation.Token) : localTranslation
-                    ? installer.InstallLocalTranslationAsync(progress, cancellation.Token)
-                    : installer.InstallAsync(progress, cancellation.Token));
-                result = localTranslation
-                    ? "설치했습니다. 자막 → 실시간 한국어 자막 → 로컬 번역 (Qwen3-4B)을 선택하세요."
-                    : "자막 도구를 설치했습니다. 동영상을 열고 실시간 한국어 자막을 켤 수 있습니다.";
+                await Task.Run(() => install(progress, cancellation.Token));
+                result = "설치를 완료했습니다.";
                 succeeded = true;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

@@ -65,7 +65,7 @@ internal sealed partial class PlayerWindow
         foreach (var (provider, label) in new[]
         {
             (CaptionProvider.KoreanSpeech, "한국어 받아쓰기"),
-            (CaptionProvider.Local, "로컬 번역 (Qwen3-4B)"),
+            (CaptionProvider.Local, $"로컬 번역 ({CaptionToolsInstaller.QwenName(session.QwenModel)})"),
             (CaptionProvider.OpenAI, "OpenAI"),
             (CaptionProvider.Claude, "Claude")
         })
@@ -126,7 +126,13 @@ internal sealed partial class PlayerWindow
                 continue;
             string details = string.Join(" · ", new[] { current.Get(track + "title"), current.Get(track + "lang"), current.Get(track + "codec") }
                 .Where(value => !string.IsNullOrWhiteSpace(value)));
-            AddAction(menu, details.Length == 0 ? id : $"{id}  {details}", () => current.Set(property, id))
+            string? externalSubtitle = subtitles ? current.Get(track + "external-filename") : null;
+            AddAction(menu, details.Length == 0 ? id : $"{id}  {details}", () =>
+            {
+                if (externalSubtitle is not null && savedKoreanCaptions?.MatchesSubtitleFile(externalSubtitle) == true)
+                    DisableKoreanCaptions();
+                current.Set(property, id);
+            })
                 .Checked = selected == id;
         }
         return menu;

@@ -21,6 +21,8 @@ internal sealed partial class PlayerWindow
         public int Slideshow { get; set; }
         public bool Repeat { get; set; }
         public bool LocalTranslationUseGpu { get; set; }
+        public WhisperCaptionModel WhisperModel { get; set; }
+        public QwenCaptionModel QwenModel { get; set; }
         public string? Selected { get; set; }
         public string[] Playlist { get; set; } = [];
         public string? PlaylistFolder { get; set; }
@@ -38,6 +40,10 @@ internal sealed partial class PlayerWindow
         try
         {
             var saved = JsonSerializer.Deserialize<SessionSettings>(File.ReadAllText(SessionPath)) ?? new();
+            if (!Enum.IsDefined(saved.WhisperModel))
+                saved.WhisperModel = WhisperCaptionModel.Base;
+            if (!Enum.IsDefined(saved.QwenModel))
+                saved.QwenModel = QwenCaptionModel.FourB;
             saved.Playlist ??= [];
             saved.Recent = (saved.Recent ?? []).Where(CanRemember).Distinct().Take(12).ToList();
             saved.Favorites = (saved.Favorites ?? []).Where(CanRemember).Distinct().ToList();

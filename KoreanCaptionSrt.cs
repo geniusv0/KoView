@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace KoVideo;
 
-internal sealed class KoreanCaptionSrt(string filename, string mediaStamp, CaptionProvider? provider)
+internal sealed class KoreanCaptionSrt(string filename, string mediaStamp, string mediaName, int stream,
+    CaptionProvider? provider)
 {
     public const int WindowSeconds = 8;
     private const int MaxFileBytes = 16 * 1024 * 1024;
@@ -24,54 +25,82 @@ internal sealed class KoreanCaptionSrt(string filename, string mediaStamp, Capti
     private string MetadataFile => filename + ".koview.json";
     public CaptionProvider? Provider { get; } = provider;
     public bool HasCaptions => windows.Count > 0;
+    public bool CanSave => !readOnly;
+    public bool IsManaged { get; private set; }
 
-    private sealed record Metadata(string MediaStamp, CaptionProvider Provider, Dictionary<int, string> Originals);
+    private sealed record Metadata(string MediaStamp, CaptionProvider Provider, Dictionary<int, string> Originals,
+        string? MediaName, int? AudioStream);
 
     public static KoreanCaptionSrt Open(string source, int stream)
     {
         var media = new FileInfo(source);
         string stamp = FormattableString.Invariant($"{media.Length} {media.LastWriteTimeUtc.Ticks}");
-        string basename = FormattableString.Invariant($"{source}.audio-{stream}.ko");
-        string filename = basename + ".srt";
+        string filename = Path.ChangeExtension(source, ".srt");
         var file = new FileInfo(filename);
         if (!file.Exists)
-            return OpenLegacy(filename, basename + ".smi", stamp);
-
-        var metadataFile = new FileInfo(filename + ".koview.json");
-        Metadata? metadata = null;
-        if (metadataFile.Exists)
         {
-            try { metadata = JsonSerializer.Deserialize<Metadata>(ReadFile(metadataFile)); }
-            catch (JsonException) { }
+            string legacyName = FormattableString.Invariant($"{source}.audio-{stream}.ko");
+            var legacy = OpenLegacy(filename, legacyName, stamp, media.Name, stream);
+            legacy.lastMetadataWrite = LastWrite(legacy.MetadataFile);
+            return legacy;
         }
-        bool owned = metadata is { MediaStamp.Length: > 0, Originals: not null } &&
-            Enum.IsDefined(metadata.Provider);
-        bool sameMedia = owned && metadata!.MediaStamp == stamp;
-        var store = new KoreanCaptionSrt(filename, stamp, sameMedia ? metadata!.Provider : null)
+
+        var metadata = ReadMetadata(filename);
+        bool owned = metadata is { MediaName.Length: > 0, AudioStream: not null };
+        bool sameSource = owned && string.Equals(metadata!.MediaName, media.Name, StringComparison.OrdinalIgnoreCase);
+        bool sameStream = sameSource && metadata!.AudioStream == stream;
+        bool sameMedia = sameStream && metadata!.MediaStamp == stamp;
+        var store = new KoreanCaptionSrt(filename, stamp, media.Name, stream, sameMedia ? metadata!.Provider : null)
         {
             lastWrite = file.LastWriteTimeUtc,
-            lastMetadataWrite = metadataFile.Exists ? metadataFile.LastWriteTimeUtc : null,
             originals = (sameMedia ? metadata!.Originals : null) ?? new(),
-            readOnly = !owned
+            readOnly = !sameStream,
+            IsManaged = owned
         };
-        if (sameMedia || !owned)
+        store.lastMetadataWrite = LastWrite(store.MetadataFile);
+        if (sameMedia)
             store.LoadCues(ReadSrt(ReadFile(file)));
         return store;
     }
 
-    private static KoreanCaptionSrt OpenLegacy(string filename, string legacyFilename, string stamp)
+    private static Metadata? ReadMetadata(string path)
     {
-        var file = new FileInfo(legacyFilename);
+        var file = new FileInfo(path + ".koview.json");
         if (!file.Exists)
-            return new(filename, stamp, null);
+            return null;
+        try
+        {
+            var metadata = JsonSerializer.Deserialize<Metadata>(ReadFile(file));
+            return metadata is { MediaStamp.Length: > 0, Originals: not null } &&
+                Enum.IsDefined(metadata.Provider) ? metadata : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
+    private static KoreanCaptionSrt OpenLegacy(string filename, string legacyName, string stamp, string mediaName, int stream)
+    {
+        var oldSrt = new FileInfo(legacyName + ".srt");
+        if (oldSrt.Exists && ReadMetadata(oldSrt.FullName) is { } metadata && metadata.MediaStamp == stamp)
+        {
+            var migrated = new KoreanCaptionSrt(filename, stamp, mediaName, stream, metadata.Provider)
+            {
+                migrate = true,
+                originals = metadata.Originals
+            };
+            migrated.LoadCues(ReadSrt(ReadFile(oldSrt)));
+            return migrated;
+        }
+
+        var file = new FileInfo(legacyName + ".smi");
+        if (!file.Exists)
+            return new(filename, stamp, mediaName, stream, null);
         string content = ReadFile(file);
         var owner = Regex.Match(content, @"<!-- KoView captions v1 (\d+ \d+) (\w+) -->");
         if (!owner.Success || owner.Groups[1].Value != stamp ||
             !Enum.TryParse<CaptionProvider>(owner.Groups[2].Value, out var savedProvider) || !Enum.IsDefined(savedProvider))
-            return new(filename, stamp, null);
+            return new(filename, stamp, mediaName, stream, null);
 
-        var store = new KoreanCaptionSrt(filename, stamp, savedProvider) { migrate = true };
+        var store = new KoreanCaptionSrt(filename, stamp, mediaName, stream, savedProvider) { migrate = true };
         var cues = new List<KoreanCaption>();
         long previousTime = -1;
         string? previousText = null;
@@ -172,10 +201,11 @@ internal sealed class KoreanCaptionSrt(string filename, string mediaStamp, Capti
         // Write the playable file first. If metadata writing fails, existing subtitles remain readable.
         WriteFile(filename, srt.ToString(), lastWrite.HasValue);
         lastWrite = LastWrite(filename);
-        WriteFile(MetadataFile, JsonSerializer.Serialize(new Metadata(mediaStamp, activeProvider, originals)),
+        WriteFile(MetadataFile, JsonSerializer.Serialize(new Metadata(mediaStamp, activeProvider, originals, mediaName, stream)),
             lastMetadataWrite.HasValue);
         lastMetadataWrite = LastWrite(MetadataFile);
         migrate = false;
+        IsManaged = true;
     }
 
     private static DateTime? LastWrite(string target)
