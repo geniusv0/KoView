@@ -164,8 +164,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         {
             if (e.Button != MouseButtons.Left)
                 return;
-            if (loaded && player?.Flag("seekable") == true)
-                Try(() => player.Command("seek", (timeline.Value / 100d).ToString(CultureInfo.InvariantCulture), "absolute-percent+exact"));
+            if (loaded && player is { } current && current.Flag("seekable"))
+                Try(() => SeekWithCaptions(current, (timeline.Value / 100d).ToString(CultureInfo.InvariantCulture), "absolute-percent+exact"));
         };
         Deactivate += (_, _) =>
         {
@@ -407,6 +407,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
     private void LoadPlayback(string source, string title, bool? repeat, string? start)
     {
+        localCaptionsOnLoad = (localCaptionsOnLoad || koreanCaptions?.Provider == CaptionProvider.Local) &&
+            Path.IsPathFullyQualified(source) && !IsPhoto(source) && File.Exists(source);
         StopKoreanCaptions();
         koreanCaptionsDisabled = false;
         SetStereoMode(StereoMode.Off);
@@ -426,6 +428,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         scaleMode = "0";
         zoom = 100;
         path = source;
+        player.Set("pause", "yes");
         LoadMedia(player, source, start);
         playOnLoad = true;
         ApplyScale();
@@ -451,13 +454,13 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
     private void TogglePause()
     {
-        if (loaded)
-        {
-            captionBufferRequested = false;
-            if (!FinishCaptionBuffer())
-                player?.Command("cycle", "pause");
-            RestartSlideTimer();
-        }
+        if (!loaded || player is not { } current || captionBufferPlayer is not null)
+            return;
+        if (current.Flag("pause"))
+            StartCaptionAwarePlayback(current);
+        else
+            current.Set("pause", "yes");
+        RestartSlideTimer();
     }
 
     private void RestartSlideTimer() =>
@@ -509,14 +512,22 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
                     stableAfter = Environment.TickCount64 + 15000;
                     ShowPlayerStatus(null);
                 }
-                if (playOnLoad)
-                {
-                    playOnLoad = false;
-                    player.Set("pause", "no");
-                }
                 var restore = restoreOutputTracks;
                 restoreOutputTracks = null;
                 restore?.Invoke();
+                if (playOnLoad)
+                {
+                    if (CanGenerateKoreanCaptions)
+                    {
+                        if (localCaptionsOnLoad)
+                            Try(() => ToggleKoreanCaptions(CaptionProvider.Local, resumeWhenPrepared: true));
+                        UpdateKoreanCaptions(player, player.Number("time-pos"), player.Number("duration"));
+                    }
+                    localCaptionsOnLoad = false;
+                    playOnLoad = false;
+                    if (captionBufferPlayer is null && player.Flag("pause"))
+                        StartCaptionAwarePlayback(player);
+                }
                 RestartSlideTimer();
                 chromeDeadline = Environment.TickCount64 + 3000;
             }
@@ -575,7 +586,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         frame.Text = loaded && player.TryNumber("estimated-frame-number", out double frameIndex)
             ? $"프레임 {frameIndex + 1:N0}"
             : "프레임 —";
-        playback.Text = loaded && !player.Flag("pause") ? "Ⅱ" : "▶";
+        playback.Text = captionBufferPlayer is not null ? "…" : loaded && !player.Flag("pause") ? "Ⅱ" : "▶";
     }
 
     private static string FormatTime(double seconds)
@@ -592,8 +603,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             return;
         }
 
-        double width = player!.Number("dwidth");
-        double height = player.Number("dheight");
+        var (width, height) = ReadDisplayDimensions();
         if (width <= 0 || height <= 0)
             return;
 
@@ -613,6 +623,17 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             Math.Clamp(Left, work.Left, work.Right - targetWidth),
             Math.Clamp(Top, work.Top, work.Bottom - targetHeight),
             targetWidth, targetHeight);
+    }
+
+    private (double Width, double Height) ReadDisplayDimensions()
+    {
+        if (player is not { } current)
+            return (0, 0);
+        double width = current.Number("dwidth");
+        double height = current.Number("dheight");
+        if (!current.TryNumber("video-out-params/rotate", out double rotation))
+            rotation = current.Number("video-params/rotate");
+        return Math.Abs(rotation % 180) == 90 ? (height, width) : (width, height);
     }
 
     public bool PreFilterMessage(ref Message message)
@@ -715,8 +736,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
     {
         stepped = true;
         nextJump = Environment.TickCount64 + 500;
-        if (player?.Flag("seekable") == true)
-            player.Command("seek", held == Keys.Left ? "-10" : "10", "relative+exact");
+        if (player is { } current && current.Flag("seekable"))
+            SeekWithCaptions(current, held == Keys.Left ? "-10" : "10", "relative+exact");
     }
 
     private void ShowPlaylist()
@@ -1113,8 +1134,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
     private void SwitchOutput(nint target)
     {
-        FinishCaptionBuffer();
         var previous = player!;
+        bool buffering = captionBufferPlayer == previous;
         bool paused = previous.Flag("pause");
         double position = previous.Flag("seekable") ? previous.Number("time-pos") : 0;
         var replacement = new Mpv(target);
@@ -1144,6 +1165,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         }
         previous.Dispose();
         player = replacement;
+        if (buffering)
+            captionBufferPlayer = replacement;
         loaded = false;
         resizeAfterAspectChange = false;
         sizeToVideo = false;
@@ -1253,8 +1276,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         if (message.Msg == 0x0231) // WM_ENTERSIZEMOVE
         {
             resizingWindow = true;
-            double width = loaded ? player!.Number("dwidth") : 0;
-            double height = loaded ? player!.Number("dheight") : 0;
+            var (width, height) = loaded ? ReadDisplayDimensions() : (0d, 0d);
             resizeAspect = width > 0 && height > 0 ? width / height : 0;
         }
         if (message.Msg == 0x0214 && resizeAspect > 0 && message.WParam.ToInt32() is 4 or 5 or 7 or 8)

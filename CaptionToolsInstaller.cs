@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 namespace KoVideo;
 
 internal sealed record CaptionTools(string Ffmpeg, string Whisper, string Model);
-internal enum WhisperCaptionModel { Base, Small, Medium, LargeV3Turbo }
+internal enum WhisperCaptionModel { Base, Small, Medium, LargeV3Turbo, LargeV3 }
 internal enum QwenCaptionModel { FourB, EightB }
 internal sealed record LocalTranslationTools(string Server, string Model, bool UseGpu = false,
     QwenCaptionModel Size = QwenCaptionModel.FourB)
@@ -21,6 +21,9 @@ internal sealed class CaptionToolsInstaller(string root)
     private static readonly Package Whisper = new("Whisper",
         "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.3/whisper-bin-x64.zip",
         "d824b1e37599f882b396e73f1ee0bfd5d0529f700314c48311dcbd00b803321d", 8_000_000);
+    private static readonly Package WhisperCuda = new("Whisper CUDA 도구",
+        "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.3/whisper-cublas-12.4.0-bin-x64.zip",
+        "c12a563333d3c3707be70754dc0e87c1cb58aa6333a87055bbcf9b524488dfb0", 459_854_042);
     private static readonly Package Model = new("Whisper 다국어 모델",
         "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-base.bin",
         "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", 160_000_000);
@@ -33,6 +36,9 @@ internal sealed class CaptionToolsInstaller(string root)
     private static readonly Package Turbo = new("Whisper Large-v3 Turbo 모델",
         "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-large-v3-turbo.bin",
         "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69", 1_624_555_275);
+    private static readonly Package Large = new("Whisper Large-v3 모델",
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-large-v3.bin",
+        "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2", 3_095_033_483);
     private const long QwenSize = 2_497_280_256;
     private const string QwenFile = "Qwen3-4B-Q4_K_M.gguf";
     private static readonly Package Llama = new("llama.cpp",
@@ -54,26 +60,40 @@ internal sealed class CaptionToolsInstaller(string root)
 
     private string InstalledDirectory => Path.Combine(root, "ffmpeg-8.1.2-whisper-1.8.3-base");
     public CaptionTools? Installed => ReadTools(InstalledDirectory);
+    private string WhisperCudaDirectory => Path.Combine(root, "whisper-1.8.3-cuda-12.4");
     private string WhisperDirectory(WhisperCaptionModel model) => Path.Combine(root, $"whisper-{model.ToString().ToLowerInvariant()}");
     private string LegacyQwenDirectory => Path.Combine(root, "llama-b13043-qwen3-4b");
     private string CpuTranslationDirectory => Path.Combine(root, "llama-b13043-cpu");
     private string GpuTranslationDirectory => Path.Combine(root, "llama-b13043-vulkan");
     public static string QwenName(QwenCaptionModel model) => model == QwenCaptionModel.EightB ? "Qwen3-8B" : "Qwen3-4B";
-    public static string WhisperName(WhisperCaptionModel model) =>
-        model == WhisperCaptionModel.LargeV3Turbo ? "Large-v3 Turbo" : model.ToString();
+    public static string WhisperName(WhisperCaptionModel model) => model switch
+    {
+        WhisperCaptionModel.LargeV3Turbo => "Large-v3 Turbo",
+        WhisperCaptionModel.LargeV3 => "Large-v3",
+        _ => model.ToString()
+    };
 
     private static Package WhisperPackage(WhisperCaptionModel model) => model switch
     {
         WhisperCaptionModel.Small => Small,
         WhisperCaptionModel.Medium => Medium,
         WhisperCaptionModel.LargeV3Turbo => Turbo,
+        WhisperCaptionModel.LargeV3 => Large,
         _ => throw new ArgumentOutOfRangeException(nameof(model))
     };
 
-    public CaptionTools? GetWhisperTools(WhisperCaptionModel model)
+    public CaptionTools? GetWhisperTools(WhisperCaptionModel model, bool useCuda = false)
     {
         var tools = Installed;
-        if (model == WhisperCaptionModel.Base || tools is null)
+        if (tools is null)
+            return null;
+        if (useCuda)
+        {
+            if (ReadCudaWhisper(WhisperCudaDirectory) is not { } whisper)
+                return null;
+            tools = tools with { Whisper = whisper };
+        }
+        if (model == WhisperCaptionModel.Base)
             return tools;
         var package = WhisperPackage(model);
         return ReadModel(Path.Combine(WhisperDirectory(model), package.Filename), package.MaximumBytes) is { } file
@@ -100,7 +120,7 @@ internal sealed class CaptionToolsInstaller(string root)
         : ReadServer(LegacyQwenDirectory, false) ?? ReadServer(CpuTranslationDirectory, false);
 
     public async Task InstallAsync(IProgress<(string Step, int? Percent)> progress, CancellationToken cancellation,
-        WhisperCaptionModel model = WhisperCaptionModel.Base)
+        WhisperCaptionModel model = WhisperCaptionModel.Base, bool useCuda = false)
     {
         await InstallBundleAsync(InstalledDirectory, () => Installed is not null,
             (stage, payload) => PrepareCaptionToolsAsync(stage, payload, progress, cancellation), cancellation).ConfigureAwait(false);
@@ -111,12 +131,26 @@ internal sealed class CaptionToolsInstaller(string root)
                 () => GetWhisperTools(model) is not null, progress, cancellation)
                 .ConfigureAwait(false);
         }
+        if (useCuda)
+        {
+            await InstallBundleAsync(WhisperCudaDirectory, () => ReadCudaWhisper(WhisperCudaDirectory) is not null,
+                async (stage, payload) =>
+                {
+                    string archive = Path.Combine(stage, "whisper-cuda.zip");
+                    await DownloadAsync(WhisperCuda, archive, progress, cancellation).ConfigureAwait(false);
+                    progress.Report(("Whisper CUDA 압축 푸는 중…", null));
+                    ZipFile.ExtractToDirectory(archive, payload);
+                    string whisper = ReadCudaWhisper(payload)
+                        ?? throw new IOException("Whisper CUDA 실행 파일 또는 런타임을 찾을 수 없습니다.");
+                    await KoreanCaptionGenerator.RunAsync(whisper, cancellation, "--help").ConfigureAwait(false);
+                }, cancellation).ConfigureAwait(false);
+        }
     }
 
     public async Task InstallLocalTranslationAsync(IProgress<(string Step, int? Percent)> progress, CancellationToken cancellation,
-        QwenCaptionModel model, bool useGpu, WhisperCaptionModel whisperModel)
+        QwenCaptionModel model, bool useGpu, WhisperCaptionModel whisperModel, bool whisperUseCuda = false)
     {
-        await InstallAsync(progress, cancellation, whisperModel).ConfigureAwait(false);
+        await InstallAsync(progress, cancellation, whisperModel, whisperUseCuda).ConfigureAwait(false);
         await InstallBundleAsync(useGpu ? GpuTranslationDirectory : CpuTranslationDirectory,
             () => GetServer(useGpu) is not null, async (stage, payload) =>
         {
@@ -222,6 +256,16 @@ internal sealed class CaptionToolsInstaller(string root)
             && new[] { "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll" }
                 .All(name => File.Exists(Path.Combine(whisperDirectory, name)))
             ? new(ffmpeg, whisper, model) : null;
+    }
+
+    private static string? ReadCudaWhisper(string directory)
+    {
+        string release = Path.Combine(directory, "Release");
+        string executable = Path.Combine(release, "whisper-cli.exe");
+        return File.Exists(executable)
+            && new[] { "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-cuda.dll",
+                "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll" }
+                .All(name => File.Exists(Path.Combine(release, name))) ? executable : null;
     }
 
     private static async Task DownloadAsync(Package package, string path, IProgress<(string, int?)> progress,

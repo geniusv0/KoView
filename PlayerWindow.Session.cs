@@ -22,6 +22,7 @@ internal sealed partial class PlayerWindow
         public bool Repeat { get; set; }
         public bool LocalTranslationUseGpu { get; set; }
         public WhisperCaptionModel WhisperModel { get; set; }
+        public bool WhisperUseCuda { get; set; }
         public QwenCaptionModel QwenModel { get; set; }
         public int CaptionLookaheadSeconds { get; set; } = DefaultCaptionLookaheadSeconds;
         public string? Selected { get; set; }
@@ -194,7 +195,7 @@ internal sealed partial class PlayerWindow
         finally
         {
             if (resume)
-                current.Set("pause", "no");
+                StartCaptionAwarePlayback(current);
         }
     }
 
@@ -289,6 +290,8 @@ internal sealed partial class PlayerWindow
 
     private void StopFailedPlayback()
     {
+        localCaptionsOnLoad = false;
+        StopKoreanCaptions();
         playOnLoad = loaded = sizeToVideo = false;
         path = null;
         caption.Text = "KoView";

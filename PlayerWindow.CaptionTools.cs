@@ -9,11 +9,18 @@ internal sealed partial class PlayerWindow
         foreach (var model in Enum.GetValues<WhisperCaptionModel>())
         {
             string label = CaptionToolsInstaller.WhisperName(model);
-            string action = installer.GetWhisperTools(model) is null ? $" 설치… ({WhisperDownloadSize(model)})" : "";
+            string action = installer.GetWhisperTools(model, session.WhisperUseCuda) is null ? $" 설치… ({WhisperDownloadSize(model)})" : "";
             AddAction(whisper, $"{label}{action}", () => BeginInvoke(() => Try(() => SetWhisperModel(model))))
                 .Checked = session.WhisperModel == model;
         }
         menu.Items.Add(whisper);
+
+        var whisperDevice = new ToolStripMenuItem("Whisper 음성 인식 장치");
+        AddAction(whisperDevice, "CPU", () => BeginInvoke(() => Try(() => SetWhisperDevice(false))))
+            .Checked = !session.WhisperUseCuda;
+        AddAction(whisperDevice, "NVIDIA GPU (CUDA)", () => BeginInvoke(() => Try(() => SetWhisperDevice(true))))
+            .Checked = session.WhisperUseCuda;
+        menu.Items.Add(whisperDevice);
 
         var qwen = new ToolStripMenuItem("Qwen 로컬 번역 모델");
         foreach (var model in new[] { QwenCaptionModel.FourB, QwenCaptionModel.EightB })
@@ -36,20 +43,57 @@ internal sealed partial class PlayerWindow
             }).Checked = session.CaptionLookaheadSeconds == seconds;
         }
         menu.Items.Add(lookahead);
+        menu.Items.Add("자막 처리 상태…", null, (_, _) => ShowCaptionPreparationDialog(bringForward: true))
+            .Enabled = koreanCaptions is not null;
+        menu.Items.Add("현재 영상 자막 진단 로그 열기…", null, (_, _) =>
+            BeginInvoke(() => Try(OpenCaptionDiagnosticLog))).Enabled =
+            path is { } source && Path.IsPathFullyQualified(source) && !IsPhoto(source);
+    }
+
+    private void OpenCaptionDiagnosticLog()
+    {
+        if (path is not { } source || !Path.IsPathFullyQualified(source))
+            return;
+        var diagnostics = koreanCaptions?.Diagnostics ?? new CaptionDiagnostics(source);
+        string? file = diagnostics.Write($"진단 로그 열기 · {CaptionDiagnosticSettings()}" +
+            $" · 활성 모드={koreanCaptions?.Provider.ToString() ?? "꺼짐"} · 자막 생성 가능={CanGenerateKoreanCaptions}" +
+            $" · 오디오 트랙={(player is { } current ? GetCaptionAudioStream(current) : -1)}");
+        if (file is null)
+            throw new IOException("자막 진단 로그를 저장할 수 없습니다.");
+
+        var editor = new System.Diagnostics.ProcessStartInfo("notepad.exe") { UseShellExecute = false };
+        editor.ArgumentList.Add(file);
+        System.Diagnostics.Process.Start(editor)?.Dispose();
     }
 
     private void SetWhisperModel(WhisperCaptionModel model)
     {
         var installer = CaptionToolsInstaller.Default;
         string label = CaptionToolsInstaller.WhisperName(model);
-        if (installer.GetWhisperTools(model) is null &&
+        if (installer.GetWhisperTools(model, session.WhisperUseCuda) is null &&
             !ShowCaptionToolsInstaller($"Whisper {label} 설치",
                 $"Whisper {label} 모델 파일은 약 {WhisperDownloadSize(model)}입니다.",
-                (progress, token) => installer.InstallAsync(progress, token, model)))
+                (progress, token) => installer.InstallAsync(progress, token, model, session.WhisperUseCuda)))
             return;
         if (session.WhisperModel == model)
             return;
         session.WhisperModel = model;
+        SaveSession();
+        RestartCaptionProvider(koreanCaptions?.Provider);
+    }
+
+    private void SetWhisperDevice(bool useCuda)
+    {
+        if (session.WhisperUseCuda == useCuda)
+            return;
+        var installer = CaptionToolsInstaller.Default;
+        var model = session.WhisperModel;
+        if (useCuda && installer.GetWhisperTools(model, useCuda: true) is null &&
+            !ShowCaptionToolsInstaller("Whisper CUDA 도구 설치", "NVIDIA GPU 음성 인식 도구를 준비합니다. 약 460 MB를 다운로드합니다.",
+                (progress, token) => installer.InstallAsync(progress, token, model, useCuda: true)))
+            return;
+
+        session.WhisperUseCuda = useCuda;
         SaveSession();
         RestartCaptionProvider(koreanCaptions?.Provider);
     }
@@ -92,20 +136,21 @@ internal sealed partial class PlayerWindow
     {
         if (provider is not { } active)
             return;
+        bool resume = resumeAfterCaptionBuffer;
         StopKoreanCaptions();
-        ToggleKoreanCaptions(active);
+        ToggleKoreanCaptions(active, resumeWhenPrepared: resume);
     }
 
     private bool EnsureLocalTranslation(QwenCaptionModel model, bool useGpu)
     {
         var installer = CaptionToolsInstaller.Default;
         var whisper = session.WhisperModel;
-        if (installer.GetLocalTranslation(model, useGpu) is not null && installer.GetWhisperTools(whisper) is not null)
+        if (installer.GetLocalTranslation(model, useGpu) is not null && installer.GetWhisperTools(whisper, session.WhisperUseCuda) is not null)
             return true;
         string name = CaptionToolsInstaller.QwenName(model);
         return ShowCaptionToolsInstaller($"{name} 설치",
             $"{name}와 필요한 번역 도구를 준비합니다. 모델 파일은 약 {QwenDownloadSize(model)}입니다.",
-            (progress, token) => installer.InstallLocalTranslationAsync(progress, token, model, useGpu, whisper));
+            (progress, token) => installer.InstallLocalTranslationAsync(progress, token, model, useGpu, whisper, session.WhisperUseCuda));
     }
 
     private static string WhisperDownloadSize(WhisperCaptionModel model) => model switch
@@ -113,6 +158,7 @@ internal sealed partial class PlayerWindow
         WhisperCaptionModel.Small => "488 MB",
         WhisperCaptionModel.Medium => "1.53 GB",
         WhisperCaptionModel.LargeV3Turbo => "1.62 GB",
+        WhisperCaptionModel.LargeV3 => "3.10 GB",
         _ => "148 MB"
     };
 

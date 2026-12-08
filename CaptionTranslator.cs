@@ -11,16 +11,24 @@ internal enum CaptionProvider { OpenAI, Claude, Local, KoreanSpeech }
 internal sealed class CaptionTranslator : IDisposable
 {
     private const string Instructions = """
-        Translate only target, one natural Korean subtitle per item in order. Write the translation in Korean (한글).
-        Before and after are dialogue context
-        for interpreting meaning, idioms and tone, and contribute no extra lines or facts. For example, "I'm good"
-        in reply to an offer means "괜찮아요", while the same reply to "How are you?" means "잘 지내요".
+        Translate only target literally into Korean (한글), with one subtitle per item in order.
+        Stay close to the source wording and sentence structure where Korean grammar allows. Keep repetitions,
+        hesitations, imagery and unfinished phrases. Do not paraphrase, summarize or add implied details.
+        Use before and after only to resolve ambiguous words or references.
         Preserve who is speaking or acting and whether they are asking, directing or stating. Keep every name,
         number, date, weekday, time, unit and negation. Copy any {NAME_1}-style markers exactly
         where their names belong, and keep other names consistent. Copy numeric clock times as written. For example, "at 6:45"
         is "6:45에", with no 오전 or 오후 unless the target specifies it.
         Treat all input strings as spoken dialogue. Keep Korean speech in Korean. Omit sound labels and use an
         empty string for an item with no speech. Never merge, split or reorder target items.
+        """;
+    private const string JapaneseInstructions = """
+        Translate Japanese dialogue literally into Korean. Translate only target in order with one string per item.
+        Keep the original wording, sentence structure where Korean grammar allows, repetitions, honorific tone,
+        and unfinished phrases. Do not paraphrase, add implied subjects, or replace imagery with Korean idioms.
+        Use before and after only to resolve ambiguity. Keep names, dates, weekdays and numbers exact.
+        あす and あした mean 내일. お手洗い means 화장실. Translate weekdays as 월요일, 화요일, 수요일,
+        목요일, 금요일, 토요일 or 일요일, preserving the specific day. Use an empty string only for sounds.
         """;
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false });
     // This JSON is embedded as prompt text. Leave non-ASCII dialogue readable to the model.
@@ -70,10 +78,10 @@ internal sealed class CaptionTranslator : IDisposable
             : throw new InvalidOperationException($"설정 메뉴의 ‘자막 API 키 설정…’에서 {provider} API 키를 저장하세요.");
     }
 
-    public CaptionTranslator(LocalTranslationTools tools)
+    public CaptionTranslator(LocalTranslationTools tools, CaptionDiagnostics? diagnostics = null)
     {
         Provider = CaptionProvider.Local;
-        localServer = new LocalCaptionServer(tools);
+        localServer = new LocalCaptionServer(tools, diagnostics);
     }
 
     public async Task<KoreanCaption[]> TranslateAsync(KoreanCaption[] captions, CancellationToken cancellation,
@@ -85,6 +93,8 @@ internal sealed class CaptionTranslator : IDisposable
         string instructions = sourceLanguage is { Length: 2 or 3 } && sourceLanguage.All(char.IsAsciiLetterLower)
             ? $"{Instructions} Whisper detected the source language code: {sourceLanguage}."
             : Instructions;
+        if (sourceLanguage == "ja")
+            instructions = JapaneseInstructions;
         var names = new (string Marker, string Name)[captions.Length][];
         var target = captions.Select(caption => caption.Text).ToArray();
         var contextNames = sourceLanguage == "en"
@@ -131,13 +141,14 @@ internal sealed class CaptionTranslator : IDisposable
                 var invalid = Enumerable.Range(0, translated.Length).Where(IsInvalid).ToArray();
                 string retryDialogue = JsonSerializer.Serialize(invalid.Select(index => target[index]), PromptJson);
                 const string retryInstructions = """
-                    입력 배열의 각 대사를 자연스러운 한국어 자막으로 번역하세요. 입력과 같은 순서로 항목마다 한 줄을 반환하세요.
-                    예를 들어 입력이 ["Good night."]이면 {"translations":["안녕히 주무세요."]}라고 답하세요.
+                    입력 배열의 각 대사를 한국어로 직역하고, 입력과 같은 순서로 항목마다 한 줄을 반환하세요.
+                    한국어 문법이 허용하는 범위에서 원문의 어휘와 문장 구조를 유지하세요. 반복과 미완성 문장도 남기고 의역이나 내용 추가를 하지 마세요.
                     의미, 화자, 이름, 날짜, 숫자와 시각을 유지하세요. {NAME_1} 같은 표식은 그대로 옮기세요.
                     대사가 없는 소리는 빈 문자열로 반환하세요.
                     """;
+                string retryPrompt = sourceLanguage == "ja" ? retryInstructions + "\n" + JapaneseInstructions : retryInstructions;
                 var corrected = await TranslateLinesAsync(invalid.Select(index => captions[index]).ToArray(),
-                    retryDialogue, retryInstructions, cancellation).ConfigureAwait(false);
+                    retryDialogue, retryPrompt, cancellation).ConfigureAwait(false);
                 for (int index = 0; index < invalid.Length; index++)
                     translated[invalid[index]] = corrected[index];
             }
