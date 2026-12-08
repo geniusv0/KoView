@@ -22,6 +22,7 @@ internal sealed class LocalCaptionServer(LocalTranslationTools tools) : IDisposa
         public Process Process { get; } = process;
         public Uri Address { get; } = address;
         public volatile bool Ready;
+        public int ConsecutiveFailures;
     }
 
     public async Task<HttpResponseMessage> SendAsync(Func<Uri, HttpRequestMessage> createRequest, CancellationToken cancellation)
@@ -29,21 +30,32 @@ internal sealed class LocalCaptionServer(LocalTranslationTools tools) : IDisposa
         cancellation.ThrowIfCancellationRequested();
         var current = GetOrStartServer();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(tools.Size == QwenCaptionModel.EightB ? 45 : 25));
+        bool largeModel = tools.Size == QwenCaptionModel.EightB;
+        var requestTimeout = TimeSpan.FromSeconds(largeModel ? 45 : 25);
+        timeout.CancelAfter(TimeSpan.FromSeconds(largeModel ? 120 : 90));
+        bool startedRequest = false;
         try
         {
             await WaitUntilReadyAsync(current, timeout.Token).ConfigureAwait(false);
+            timeout.CancelAfter(requestTimeout);
+            startedRequest = true;
             using var request = createRequest(current.Address);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             var response = await Client.SendAsync(request, timeout.Token).ConfigureAwait(false);
             if ((int)response.StatusCode >= 500)
-                Reset(current);
+                CountFailedRequest(current);
+            else
+                Interlocked.Exchange(ref current.ConsecutiveFailures, 0);
             return response;
         }
         catch (OperationCanceledException error) when (!cancellation.IsCancellationRequested)
         {
-            Reset(current);
-            throw new InvalidOperationException($"{ModelName} 응답 시간이 초과됐습니다.", error);
+            if (startedRequest)
+                CountFailedRequest(current);
+            else
+                Reset(current);
+            string phase = startedRequest ? "번역 응답" : "모델 로딩";
+            throw new InvalidOperationException($"{ModelName} {phase} 시간이 초과됐습니다.", error);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException)
         {
@@ -53,6 +65,13 @@ internal sealed class LocalCaptionServer(LocalTranslationTools tools) : IDisposa
                 throw;
             throw new InvalidOperationException($"{ModelName} 로컬 번역 서버 연결이 끊겼습니다.", error);
         }
+    }
+
+    private void CountFailedRequest(ServerProcess current)
+    {
+        // One overloaded or slow request can recover without paying the model load cost again.
+        if (Interlocked.Increment(ref current.ConsecutiveFailures) >= 2)
+            Reset(current);
     }
 
     private ServerProcess GetOrStartServer()

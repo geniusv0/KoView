@@ -453,7 +453,9 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
     {
         if (loaded)
         {
-            player?.Command("cycle", "pause");
+            captionBufferRequested = false;
+            if (!FinishCaptionBuffer())
+                player?.Command("cycle", "pause");
             RestartSlideTimer();
         }
     }
@@ -1111,6 +1113,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
     private void SwitchOutput(nint target)
     {
+        FinishCaptionBuffer();
         var previous = player!;
         bool paused = previous.Flag("pause");
         double position = previous.Flag("seekable") ? previous.Number("time-pos") : 0;

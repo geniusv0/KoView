@@ -3,6 +3,8 @@ namespace KoVideo;
 internal sealed partial class PlayerWindow
 {
     private const int CaptionWindowSeconds = KoreanCaptionSrt.WindowSeconds;
+    private const int DefaultCaptionLookaheadSeconds = 15;
+    private const int CaptionBufferWaitSeconds = 15;
     private KoreanCaptionGenerator? koreanCaptions;
     private KoreanCaptionSrt? savedKoreanCaptions;
     private bool koreanCaptionsDisabled;
@@ -20,6 +22,11 @@ internal sealed partial class PlayerWindow
     private readonly HashSet<CaptionProvider> approvedCaptionProviders = new();
     private int localCaptionFailures;
     private long localCaptionRetryAt;
+    private int? lastCaptionWindow;
+    private bool captionSeekPending;
+    private bool captionBufferRequested;
+    private Mpv? captionBufferPlayer;
+    private long captionBufferDeadline;
 
     private bool CanGenerateKoreanCaptions =>
         loaded && path is not null && Path.IsPathFullyQualified(path) && !IsPhoto(path)
@@ -62,6 +69,7 @@ internal sealed partial class PlayerWindow
         }
         koreanCaptions = generator;
         koreanCaptionsDisabled = false;
+        captionBufferRequested = provider == CaptionProvider.Local;
         ShowPlaybackMessage(current, "한국어 자막 생성 중…", "3000");
     }
 
@@ -81,7 +89,12 @@ internal sealed partial class PlayerWindow
         savedKoreanCaptions = null;
         captionSaveFailed = false;
         captionAudioStream = -1;
-        try { ResetCaptionWindows(); }
+        captionBufferRequested = false;
+        try
+        {
+            FinishCaptionBuffer();
+            ResetCaptionWindows();
+        }
         finally { generator?.Dispose(); }
     }
 
@@ -93,6 +106,8 @@ internal sealed partial class PlayerWindow
         failedCaptionWindows.Clear();
         localCaptionFailures = 0;
         localCaptionRetryAt = 0;
+        lastCaptionWindow = null;
+        captionSeekPending = false;
         if (displayedCaption is not null && ReferenceEquals(captionOutput, player))
             player?.Command("osd-overlay", "1", "none", "");
         displayedCaption = null;
@@ -110,6 +125,48 @@ internal sealed partial class PlayerWindow
         }
     }
 
+    private bool FinishCaptionBuffer()
+    {
+        var buffered = captionBufferPlayer;
+        captionBufferPlayer = null;
+        captionBufferDeadline = 0;
+        if (buffered is null || buffered != player || !buffered.Flag("pause"))
+            return false;
+        buffered.Set("pause", "no");
+        return true;
+    }
+
+    private void UpdateCaptionBuffer(Mpv current, int first, int last, long now)
+    {
+        if (!captionBufferRequested && captionBufferPlayer is null)
+            return;
+
+        bool ready = true;
+        for (int index = first; index <= last; index++)
+        {
+            if (captionWindows.ContainsKey(index) || savedKoreanCaptions?.Read(index).Length > 0 ||
+                savedKoreanCaptions?.IsEdited(index) == true)
+                continue;
+            ready = false;
+            break;
+        }
+
+        if (captionBufferRequested)
+        {
+            captionBufferRequested = false;
+            if (!ready && koreanCaptions?.Provider == CaptionProvider.Local && !current.Flag("pause"))
+            {
+                current.Set("pause", "yes");
+                captionBufferPlayer = current;
+                captionBufferDeadline = now + CaptionBufferWaitSeconds * 1000L;
+                ShowPlaybackMessage(current, $"한국어 자막 미리 준비 중 · 최대 {CaptionBufferWaitSeconds}초 · Space로 바로 재생", "4500");
+            }
+        }
+        if (captionBufferPlayer is not null &&
+            (ready || koreanCaptions is null || !current.Flag("pause")))
+            FinishCaptionBuffer();
+    }
+
     private void UpdateKoreanCaptions(Mpv current, double position, double duration)
     {
         if (!loaded || koreanCaptionsDisabled)
@@ -122,9 +179,13 @@ internal sealed partial class PlayerWindow
             captionOutput = current;
             displayedCaption = null;
         }
+        long now = Environment.TickCount64;
+        if (captionBufferPlayer is not null && now >= captionBufferDeadline)
+            FinishCaptionBuffer();
 
-        if (current.Flag("eof-reached") || current.Flag("idle-active"))
+        if (current.Flag("idle-active"))
         {
+            FinishCaptionBuffer();
             CancelCaptionWork();
             DisplayKoreanCaption(current, null);
             return;
@@ -132,6 +193,7 @@ internal sealed partial class PlayerWindow
 
         if (current.Flag("seeking"))
         {
+            captionSeekPending = true;
             DisplayKoreanCaption(current, null);
             return;
         }
@@ -162,7 +224,11 @@ internal sealed partial class PlayerWindow
                 if (koreanCaptions is null && savedKoreanCaptions is { HasCaptions: true, Provider: { } provider } &&
                     provider is CaptionProvider.Local or CaptionProvider.KoreanSpeech)
                 {
-                    try { koreanCaptions = CreateCaptionGenerator(provider); }
+                    try
+                    {
+                        koreanCaptions = CreateCaptionGenerator(provider);
+                        captionBufferRequested = provider == CaptionProvider.Local;
+                    }
                     catch (InvalidOperationException error) { ShowPlaybackMessage(current, error.Message, "4500"); }
                 }
             }
@@ -175,14 +241,23 @@ internal sealed partial class PlayerWindow
         if (stream < 0 || duration <= 0 || !HasKoreanCaptions)
             return;
 
-        int window = (int)(Math.Max(0, position) / CaptionWindowSeconds);
-        int lastWindow = Math.Min(window + 2, (int)Math.Ceiling(duration / CaptionWindowSeconds) - 1);
-        foreach (int old in captionWindows.Keys.Where(index => index < window - 1 || index > window + 2).ToArray())
+        double start = Math.Clamp(position, 0, duration);
+        int lastMediaWindow = (int)Math.Ceiling(duration / CaptionWindowSeconds) - 1;
+        int window = Math.Min((int)(start / CaptionWindowSeconds), lastMediaWindow);
+        double lookaheadEnd = Math.Min(duration, start + session.CaptionLookaheadSeconds);
+        int lastWindow = Math.Max(window, (int)Math.Ceiling(lookaheadEnd / CaptionWindowSeconds) - 1);
+        bool ended = current.Flag("eof-reached");
+        bool moved = captionSeekPending || (lastCaptionWindow is int last && Math.Abs((long)window - last) > 1);
+        lastCaptionWindow = window;
+        captionSeekPending = false;
+        foreach (int old in captionWindows.Keys.Where(index => index < window - 1 || index > lastWindow).ToArray())
             captionWindows.Remove(old);
-        foreach (int old in failedCaptionWindows.Keys.Where(index => index < window - 1 || index > window + 2).ToArray())
+        foreach (int old in failedCaptionWindows.Keys.Where(index => index < window - 1 || index > lastWindow).ToArray())
             failedCaptionWindows.Remove(old);
 
-        if (captionTask is not null && (pendingCaptionWindow < window - 1 || pendingCaptionWindow > lastWindow))
+        // Normal playback may outrun a slow model. Let the pending cue finish so it can still be saved.
+        if (!ended && captionTask is { IsCompleted: false } &&
+            (pendingCaptionWindow > lastWindow || (moved && pendingCaptionWindow < window - 1)))
             CancelCaptionWork();
 
         if (captionTask is { IsCompleted: true } completed)
@@ -210,7 +285,8 @@ internal sealed partial class PlayerWindow
                 }
             }
             catch (Exception error) when (koreanCaptions?.Provider == CaptionProvider.Local &&
-                error is InvalidOperationException or IOException or OperationCanceledException)
+                error is InvalidOperationException or IOException or OperationCanceledException
+                    or System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
             {
                 localCaptionFailures = Math.Min(localCaptionFailures + 1, 5);
                 int seconds = Math.Min(1 << localCaptionFailures, 30);
@@ -231,6 +307,20 @@ internal sealed partial class PlayerWindow
             CancelCaptionWork();
         }
 
+        if (ended)
+        {
+            FinishCaptionBuffer();
+            DisplayKoreanCaption(current, null);
+            return;
+        }
+
+        if (captionBufferRequested || captionBufferPlayer is not null)
+        {
+            double bufferEnd = Math.Min(duration, start + DefaultCaptionLookaheadSeconds);
+            int bufferLast = Math.Max(window, (int)Math.Ceiling(bufferEnd / CaptionWindowSeconds) - 1);
+            UpdateCaptionBuffer(current, window, bufferLast, now);
+        }
+
         var captions = captionWindows.GetValueOrDefault(window) ?? savedKoreanCaptions?.Read(window);
         string? text = captions?.LastOrDefault(caption => position >= caption.Start && position < caption.End)?.Text;
         if (text is null && window > 0)
@@ -240,43 +330,54 @@ internal sealed partial class PlayerWindow
         }
         DisplayKoreanCaption(current, text);
 
-        long now = Environment.TickCount64;
         if (captionTask is not null || koreanCaptions is not { } generator || path is not { } source ||
             now < localCaptionRetryAt)
             return;
 
+        int? next = null;
         for (int index = window; index <= lastWindow; index++)
         {
             if (captionWindows.ContainsKey(index) || verifiedCaptionWindows.Contains(index) ||
                 savedKoreanCaptions?.IsEdited(index) == true || now < failedCaptionWindows.GetValueOrDefault(index))
                 continue;
 
-            pendingCaptionWindow = index;
-            int timeout = generator.Provider == CaptionProvider.Local
-                ? (session.QwenModel == QwenCaptionModel.EightB ? 110 : 65) : 40;
-            if (session.WhisperModel != WhisperCaptionModel.Base)
-                timeout += session.WhisperModel == WhisperCaptionModel.Small ? 15 : 45;
-            var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
-            captionCancellation = cancellation;
-            var token = cancellation.Token;
-            double start = index * (double)CaptionWindowSeconds;
-            var previous = savedKoreanCaptions?.Read(index) ?? [];
-            captionTask = Task.Run(async () =>
+            next ??= index;
+            if (savedKoreanCaptions?.Read(index).Length is null or 0)
             {
-                var generated = await generator.GenerateAsync(source, stream, start, CaptionWindowSeconds, duration, token);
-                if (previous.Length == 0)
-                    return generated;
-                if (generated.Length == 0 || KoreanCaptionSrt.SameText(previous, generated))
-                    return previous;
-
-                // Confirm a changed translation before replacing a saved cue.
-                var confirmation = await generator.GenerateAsync(source, stream, start, CaptionWindowSeconds, duration, token);
-                return KoreanCaptionSrt.SameText(generated, confirmation) ? generated : previous;
-            });
-            // The UI may abandon a request after seeking or switching files.
-            _ = captionTask.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-            break;
+                next = index;
+                break;
+            }
         }
+        if (next is int scheduled)
+            StartCaptionWindow(generator, source, stream, scheduled, duration);
+    }
+
+    private void StartCaptionWindow(KoreanCaptionGenerator generator, string source, int stream, int index, double duration)
+    {
+        pendingCaptionWindow = index;
+        int timeout = generator.Provider == CaptionProvider.Local
+            ? (session.QwenModel == QwenCaptionModel.EightB ? 210 : 155) : 40;
+        if (session.WhisperModel != WhisperCaptionModel.Base)
+            timeout += session.WhisperModel == WhisperCaptionModel.Small ? 15 : 45;
+        var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
+        captionCancellation = cancellation;
+        var token = cancellation.Token;
+        double start = index * (double)CaptionWindowSeconds;
+        var previous = savedKoreanCaptions?.Read(index) ?? [];
+        captionTask = Task.Run(async () =>
+        {
+            var generated = await generator.GenerateAsync(source, stream, start, CaptionWindowSeconds, duration, token);
+            if (previous.Length == 0)
+                return generated;
+            if (generated.Length == 0 || KoreanCaptionSrt.SameText(previous, generated))
+                return previous;
+
+            // Confirm a changed translation before replacing a saved cue.
+            var confirmation = await generator.GenerateAsync(source, stream, start, CaptionWindowSeconds, duration, token);
+            return KoreanCaptionSrt.SameText(generated, confirmation) ? generated : previous;
+        });
+        // The UI may abandon a request after seeking or switching files.
+        _ = captionTask.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
     }
 
     private void DisplayKoreanCaption(Mpv current, string? text)

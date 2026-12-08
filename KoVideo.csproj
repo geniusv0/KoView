@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <AssemblyName>KoView</AssemblyName>
-    <Version>1.0.37</Version>
+    <Version>1.0.38</Version>
     <ApplicationIcon>Assets/KoVideo.ico</ApplicationIcon>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>

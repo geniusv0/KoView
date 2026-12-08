@@ -153,6 +153,8 @@ internal sealed class CaptionTranslator : IDisposable
                 text = text.Replace(marker, name, StringComparison.Ordinal);
             usable.Add(translated[index] with { Text = text });
         }
+        if (localServer is not null && usable.Count == 0 && Enumerable.Range(0, translated.Length).Any(IsInvalid))
+            throw new InvalidOperationException($"{localServer.ModelName}에서 사용할 수 있는 한국어 번역을 받지 못했습니다.");
         return usable.ToArray();
     }
 

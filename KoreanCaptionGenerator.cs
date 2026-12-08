@@ -128,7 +128,7 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                 length.ToString("R", CultureInfo.InvariantCulture), "-map", $"0:{stream}", "-vn", "-ac", "1",
                 "-ar", "16000", "-c:a", "pcm_s16le", audio).ConfigureAwait(false);
 
-            if (new FileInfo(audio).Length < 100)
+            if (new FileInfo(audio).Length < 100 || IsSilentPcm(audio))
                 return new([], null);
 
             await RunAsync(tools.Whisper, cancellation, "-m", tools.Model, "-l", "auto", "-oj", "-of", output, "-f", audio)
@@ -164,6 +164,42 @@ internal sealed class KoreanCaptionGenerator : IDisposable
     }
 
     internal static bool IsSoundOnly(string text) => SoundOnly.IsMatch(text);
+
+    private static bool IsSilentPcm(string path)
+    {
+        using var reader = new BinaryReader(File.OpenRead(path));
+        var stream = reader.BaseStream;
+        if (!reader.ReadBytes(4).AsSpan().SequenceEqual("RIFF"u8))
+            return false;
+        stream.Position = 8;
+        if (!reader.ReadBytes(4).AsSpan().SequenceEqual("WAVE"u8))
+            return false;
+
+        while (stream.Length - stream.Position >= 8)
+        {
+            bool isData = reader.ReadBytes(4).AsSpan().SequenceEqual("data"u8);
+            long size = reader.ReadUInt32();
+            if (size > stream.Length - stream.Position)
+                return false;
+            if (!isData)
+            {
+                stream.Position += size + (size & 1);
+                continue;
+            }
+
+            // The FFmpeg output is signed PCM, so a digital-silence sample is all zeroes.
+            Span<byte> samples = stackalloc byte[4096];
+            while (size > 0)
+            {
+                int read = stream.Read(samples[..(int)Math.Min(size, samples.Length)]);
+                if (read == 0 || samples[..read].IndexOfAnyExcept((byte)0) >= 0)
+                    return false;
+                size -= read;
+            }
+            return true;
+        }
+        return false;
+    }
 
     private static bool HasJapaneseKanji(string text) =>
         text.Any(character => character is >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF');

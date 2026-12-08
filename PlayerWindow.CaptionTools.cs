@@ -25,6 +25,17 @@ internal sealed partial class PlayerWindow
                 .Checked = session.QwenModel == model;
         }
         menu.Items.Add(qwen);
+
+        var lookahead = new ToolStripMenuItem("자막 미리 준비");
+        foreach (int seconds in new[] { DefaultCaptionLookaheadSeconds, 30, 60 })
+        {
+            AddAction(lookahead, $"{seconds}초", () =>
+            {
+                session.CaptionLookaheadSeconds = seconds;
+                SaveSession();
+            }).Checked = session.CaptionLookaheadSeconds == seconds;
+        }
+        menu.Items.Add(lookahead);
     }
 
     private void SetWhisperModel(WhisperCaptionModel model)

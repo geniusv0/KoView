@@ -23,6 +23,7 @@ internal sealed partial class PlayerWindow
         public bool LocalTranslationUseGpu { get; set; }
         public WhisperCaptionModel WhisperModel { get; set; }
         public QwenCaptionModel QwenModel { get; set; }
+        public int CaptionLookaheadSeconds { get; set; } = DefaultCaptionLookaheadSeconds;
         public string? Selected { get; set; }
         public string[] Playlist { get; set; } = [];
         public string? PlaylistFolder { get; set; }
@@ -44,6 +45,8 @@ internal sealed partial class PlayerWindow
                 saved.WhisperModel = WhisperCaptionModel.Base;
             if (!Enum.IsDefined(saved.QwenModel))
                 saved.QwenModel = QwenCaptionModel.FourB;
+            if (saved.CaptionLookaheadSeconds is not (DefaultCaptionLookaheadSeconds or 30 or 60))
+                saved.CaptionLookaheadSeconds = DefaultCaptionLookaheadSeconds;
             saved.Playlist ??= [];
             saved.Recent = (saved.Recent ?? []).Where(CanRemember).Distinct().Take(12).ToList();
             saved.Favorites = (saved.Favorites ?? []).Where(CanRemember).Distinct().ToList();
