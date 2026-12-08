@@ -43,7 +43,8 @@ internal sealed partial class PlayerWindow
                 if (updated != current)
                 {
                     store.Save(updated);
-                    if (koreanCaptions is { } running && existing.Get(running.Provider) != updated.Get(running.Provider))
+                    if (koreanCaptions is { Provider: not CaptionProvider.Local } running &&
+                        existing.Get(running.Provider) != updated.Get(running.Provider))
                     {
                         StopKoreanCaptions();
                         player?.Command("show-text", "API 키를 저장했습니다. 실시간 자막을 다시 켜세요.", "3500");

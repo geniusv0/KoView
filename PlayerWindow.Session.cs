@@ -20,6 +20,7 @@ internal sealed partial class PlayerWindow
         public bool HideFrame { get; set; } = true;
         public int Slideshow { get; set; }
         public bool Repeat { get; set; }
+        public bool LocalTranslationUseGpu { get; set; }
         public string? Selected { get; set; }
         public string[] Playlist { get; set; } = [];
         public string? PlaylistFolder { get; set; }

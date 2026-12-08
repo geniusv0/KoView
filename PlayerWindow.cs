@@ -399,6 +399,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
     private void LoadPlayback(string source, string title, bool? repeat, string? start)
     {
         StopKoreanCaptions();
+        SetStereoMode(StereoMode.Off);
         SavePosition();
         if (player is null)
         {
@@ -891,7 +892,12 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         AddPlaybackMenus(menu);
         bool captionToolsInstalled = CaptionToolsInstaller.Default.Installed is not null;
         menu.Items.Add(captionToolsInstalled ? "자막 도구 설치됨" : "자막 도구 설치…", null,
-            (_, _) => BeginInvoke(() => Try(ShowCaptionToolsInstaller))).Enabled = !captionToolsInstalled;
+            (_, _) => BeginInvoke(() => Try(() => ShowCaptionToolsInstaller()))).Enabled = !captionToolsInstalled;
+        bool localTranslationInstalled = captionToolsInstalled && CaptionToolsInstaller.Default.LocalTranslation is not null;
+        menu.Items.Add(localTranslationInstalled ? "로컬 번역 설치됨" : "로컬 번역 설치…", null,
+            (_, _) => BeginInvoke(() => Try(() => ShowCaptionToolsInstaller(localTranslation: true))))
+            .Enabled = !localTranslationInstalled;
+        AddLocalTranslationDeviceMenu(menu);
         menu.Items.Add("자막 API 키 설정…", null, (_, _) => BeginInvoke(() => Try(ShowCaptionApiKeySettings)));
         AddHistoryMenus(menu);
         menu.Items.Add("현재 프레임 PNG 저장…", null, (_, _) => BeginInvoke(() => Try(SaveFrame))).Enabled =

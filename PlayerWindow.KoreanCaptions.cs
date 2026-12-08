@@ -34,8 +34,7 @@ internal sealed partial class PlayerWindow
             return;
 
         string? source = path;
-        var generator = new KoreanCaptionGenerator(provider);
-        if (!approvedCaptionProviders.Contains(provider))
+        if (provider != CaptionProvider.Local && !approvedCaptionProviders.Contains(provider))
         {
             var answer = MessageBox.Show(this,
                 $"Whisper로 인식한 자막 텍스트를 {provider} API로 보내 한국어로 번역합니다. API 사용량에 따라 요금이 발생할 수 있습니다.\n\n실시간 자막을 켤까요?",
@@ -46,16 +45,24 @@ internal sealed partial class PlayerWindow
         }
         if (path != source || player != current || !CanGenerateKoreanCaptions)
             return;
-        StopKoreanCaptions();
-        current.Command("show-text", "한국어 자막 생성 중…", "3000");
+        var generator = new KoreanCaptionGenerator(provider, session.LocalTranslationUseGpu);
+        try { StopKoreanCaptions(); }
+        catch
+        {
+            generator.Dispose();
+            throw;
+        }
         koreanCaptions = generator;
+        current.Command("show-text", "한국어 자막 생성 중…", "3000");
     }
 
     private void StopKoreanCaptions()
     {
+        var generator = koreanCaptions;
         koreanCaptions = null;
         captionAudioStream = -1;
-        ResetCaptionWindows();
+        try { ResetCaptionWindows(); }
+        finally { generator?.Dispose(); }
     }
 
     private void ResetCaptionWindows()

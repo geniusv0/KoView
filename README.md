@@ -23,9 +23,19 @@ dotnet build -c Release
 - 창 테두리가 숨겨져 있어도 가장자리나 모서리를 마우스로 끌어 크기를 조절할 수 있습니다. 모서리를 끌면 영상 비율이 유지됩니다.
 - 설정 메뉴의 **바탕화면 재생** 또는 **Ctrl+D**로 KoView 창이 있는 모니터의 바탕화면에서 재생합니다. 조작 창에 포커스가 있을 때 단축키를 쓸 수 있으며, **Esc**를 누르거나 해당 모니터가 분리되면 일반 창으로 돌아옵니다.
 
+## PC 모니터에서 SBS 3D
+
+동영상을 열고 우클릭 메뉴에서 **모니터 3D (적청 안경)**를 선택하세요. 일반 SBS LR 영상은 전체 폭 또는 반폭을, 등거리 원통형 VR 영상은 VR180 또는 VR360을 선택합니다. VR 모드는 정면 시야를 평면으로 변환합니다. 빨간 렌즈가 왼쪽인 적청 안경으로 볼 수 있으며, 다른 영상을 열면 3D 모드가 꺼집니다.
+
 ## 실시간 한국어 자막
 
-오디오 트랙이 있는 로컬 동영상에서 우클릭한 뒤 **자막 → 실시간 한국어 자막 → OpenAI 또는 Claude**를 선택하세요. 현재 선택한 항목을 다시 누르면 자막이 꺼집니다. 파일을 전환해도 기능이 꺼집니다.
+오디오 트랙이 있는 로컬 동영상에서 우클릭한 뒤 **자막 → 실시간 한국어 자막**에서 로컬 번역, OpenAI 또는 Claude를 선택하세요. 현재 선택한 항목을 다시 누르거나 파일을 전환하면 실시간 자막이 꺼집니다.
+
+**API 키 없이 사용**하려면 우클릭 설정 메뉴에서 **로컬 번역 설치…**를 선택하세요. KoView가 Qwen3-4B와 llama.cpp를 설치하며, 자막 도구가 없으면 함께 설치합니다. 다운로드는 최대 약 2.8 GB입니다. 설치 후 **자막 → 실시간 한국어 자막 → 로컬 번역 (Qwen3-4B)**을 선택하면 KoView가 번역을 실행합니다. [Qwen3-4B 모델](https://huggingface.co/Qwen/Qwen3-4B-GGUF)
+
+우클릭 설정의 **로컬 번역 장치**에서 **CPU** 또는 **GPU (Vulkan)**를 선택할 수 있습니다. GPU 모드는 Vulkan을 지원하는 그래픽 드라이버가 필요합니다. 처음 선택하면 실행 도구를 추가로 설치하며, Qwen 모델을 이미 설치했다면 약 37 MB만 내려받습니다. 선택은 저장되며 로컬 자막을 켜 둔 상태에서 바꾸면 현재 재생 위치에서 새 장치로 자막 생성을 다시 시작합니다. 이 설정은 Qwen 번역에 적용됩니다. [llama.cpp Windows 빌드](https://github.com/ggml-org/llama.cpp/releases/tag/b13043)
+
+**OpenAI 또는 Claude로 번역**하려면 아래 설정을 사용하세요.
 
 - 우클릭 메뉴에서 **자막 도구 설치…**를 선택하세요. KoView가 Windows x64용 FFmpeg, whisper.cpp, Whisper 다국어 모델(합계 약 260 MB)을 다운로드하고 SHA-256을 확인한 뒤 사용자 폴더에 설치합니다. 완료 후 KoView에서 바로 자막을 켤 수 있습니다. [FFmpeg 빌드](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.2) · [whisper.cpp 릴리스](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.3) · [다국어 모델](https://huggingface.co/ggerganov/whisper.cpp/blob/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-base.bin)
 - 우클릭 메뉴에서 **자막 API 키 설정…**을 열고 사용할 서비스의 API 키를 입력한 뒤 **저장**을 누르세요. 키는 Windows 사용자 계정으로 암호화되며 KoView를 다시 실행해도 유지됩니다. 같은 화면에서 키를 바꾸거나 삭제할 수 있습니다. 키를 바꿀 때 해당 서비스로 자막을 사용하고 있다면 자막을 다시 켜세요. [OpenAI API 키](https://platform.openai.com/api-keys) · [Claude API 키](https://platform.claude.com/settings/keys)

@@ -6,18 +6,24 @@ namespace KoVideo;
 
 internal sealed record KoreanCaption(double Start, double End, string Text);
 
-internal sealed class KoreanCaptionGenerator
+internal sealed class KoreanCaptionGenerator : IDisposable
 {
     private readonly CaptionTools tools;
     private readonly CaptionTranslator translator;
 
-    public KoreanCaptionGenerator(CaptionProvider provider)
+    public KoreanCaptionGenerator(CaptionProvider provider, bool useGpu = false)
     {
         tools = CaptionToolsInstaller.Default.Installed
             ?? new CaptionTools(FindTool("ffmpeg.exe"), FindTool("whisper-cli.exe"), ReadModelPath());
-        translator = new CaptionTranslator(provider);
+        translator = provider == CaptionProvider.Local
+            ? new CaptionTranslator((useGpu ? CaptionToolsInstaller.Default.GpuTranslation : CaptionToolsInstaller.Default.LocalTranslation)
+                ?? throw new InvalidOperationException(useGpu
+                    ? "설정 메뉴의 ‘로컬 번역 장치’에서 GPU 번역 도구를 설치하세요."
+                    : "설정 메뉴에서 ‘로컬 번역 설치…’를 먼저 선택하세요."))
+            : new CaptionTranslator(provider);
     }
     public CaptionProvider Provider => translator.Provider;
+    public void Dispose() => translator.Dispose();
 
     public async Task<KoreanCaption[]> GenerateAsync(string source, int stream, double start, double length,
         CancellationToken cancellation)
