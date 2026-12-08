@@ -34,6 +34,16 @@ KoView를 설치한 이력이 없는 Windows x64 VM이나 시험 PC에서 일반
 
 스크립트는 SHA-256으로 임시 복사본을 서명하고, 타임스탬프와 Authenticode 검증이 통과하면 MSI를 교체한다. 서명 후 MSI를 다시 빌드하면 새 파일을 다시 서명해야 한다. 로컬 컴퓨터 인증서 저장소에는 `-LocalMachine`을 사용한다. 클라우드 서명 서비스가 제공하는 별도 SignTool 설정은 서비스 지침에 따라 적용하고, 완성된 MSI의 서명과 타임스탬프를 확인한다. [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 
+## 자체 서명 시험판
+
+개인 인증서 저장소에 있는 테스트용 코드 서명 인증서의 지문을 지정하면 KoView.exe와 MSI를 SHA-256으로 서명한다. 기존 배포 파일과 구분되는 출력 이름과 작업 경로를 지정한다.
+
+```powershell
+.\Build.ps1 -StagePath obj/installer-self-signed -MsiName KoView-local-test-x64.msi -TestSigningThumbprint $thumbprint -SignTool $signToolPath
+```
+
+이 옵션은 신뢰 저장소를 변경하지 않는다. 자체 서명 인증서는 인증서를 신뢰하도록 구성된 테스트 환경에서 사용한다. 인증서를 전달할 때는 공개 `.cer` 파일만 전달한다.
+
 ## libmpv 대응 소스와 고지
 
 배포 파일에 포함되는 현재 고지는 [Mpv-Distribution-Notice.txt](../engine/notices/Mpv-Distribution-Notice.txt)에 있다. 원본 DLL의 SHA-256, mpv와 FFmpeg의 정확한 커밋, Windows 빌드 레시피 커밋을 기록했다. 확보한 세 소스 아카이브는 내부 검토용이다. FFmpeg 빌드 레시피에는 `--enable-gpl`과 `--enable-version3`가 포함된다. [공급업체 빌드 레시피](https://github.com/shinchiro/mpv-winbuild-cmake/blob/bda10a2816ce9908d419b3f4b564227330457e76/packages/ffmpeg.cmake)
