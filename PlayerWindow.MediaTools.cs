@@ -14,6 +14,13 @@ internal sealed partial class PlayerWindow
 
     private static string MpvNumber(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 
+    private void ShowPlaybackMessage(Mpv current, string message, string milliseconds)
+    {
+        int titleInset = desktop is null && !fullscreen && bar.Dock == DockStyle.None ? bar.Height : 0;
+        current.Set("osd-margin-y", MpvNumber(8 + titleInset));
+        current.Command("show-text", message, milliseconds);
+    }
+
     private void ChangeVolume(int change)
     {
         if (player is not { } current)
@@ -22,7 +29,7 @@ internal sealed partial class PlayerWindow
         double volume = Math.Clamp(current.Number("volume") + change, 0, 100);
         current.Set("volume", MpvNumber(volume));
         if (loaded && desktop is null)
-            current.Command("show-text", $"{volume:0}%", "1200");
+            ShowPlaybackMessage(current, $"{volume:0}%", "1200");
     }
 
     private void ToggleMute()
@@ -52,8 +59,8 @@ internal sealed partial class PlayerWindow
         AddAction(subtitles, "외부 자막 열기…", () => BeginInvoke(() => Try(OpenSubtitles)));
         var liveKorean = new ToolStripMenuItem("실시간 한국어 자막")
         {
-            Enabled = CanGenerateKoreanCaptions || koreanCaptions is not null,
-            Checked = koreanCaptions is not null
+            Enabled = CanGenerateKoreanCaptions || HasKoreanCaptions,
+            Checked = HasKoreanCaptions
         };
         foreach (var (provider, label) in new[]
         {
@@ -110,8 +117,8 @@ internal sealed partial class PlayerWindow
         {
             current.Set(property, "no");
             if (subtitles)
-                StopKoreanCaptions();
-        }).Checked = (selected is "no" or null) && (!subtitles || koreanCaptions is null);
+                DisableKoreanCaptions();
+        }).Checked = (selected is "no" or null) && (!subtitles || !HasKoreanCaptions);
         for (int i = 0; i < current.Number("track-list/count"); i++)
         {
             string track = $"track-list/{i}/";
@@ -129,7 +136,11 @@ internal sealed partial class PlayerWindow
     {
         using var dialog = new OpenFileDialog { Filter = "자막 (*.srt;*.ass;*.ssa;*.vtt;*.sub)|*.srt;*.ass;*.ssa;*.vtt;*.sub|모든 파일|*.*" };
         if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            if (savedKoreanCaptions?.MatchesSubtitleFile(dialog.FileName) == true)
+                DisableKoreanCaptions();
             player?.Command("sub-add", dialog.FileName, "select");
+        }
     }
 
     private void SetSubtitleDelay(double delay) =>

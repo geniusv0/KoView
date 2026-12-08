@@ -32,7 +32,7 @@ internal sealed class KoreanCaptionGenerator : IDisposable
         CancellationToken cancellation)
     {
         KoreanCaption[] captions;
-        bool koreanSpeech;
+        string? sourceLanguage;
         var directory = Directory.CreateTempSubdirectory("KoView-captions-");
         try
         {
@@ -50,18 +50,24 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                 .ConfigureAwait(false);
             await using var file = File.OpenRead(output + ".json");
             using var transcript = await JsonDocument.ParseAsync(file, cancellationToken: cancellation).ConfigureAwait(false);
-            koreanSpeech = transcript.RootElement.TryGetProperty("result", out var result)
-                && result.TryGetProperty("language", out var language) && language.GetString() == "ko";
-            captions = transcript.RootElement.GetProperty("transcription").EnumerateArray()
-                .Select(segment =>
-                {
-                    var offsets = segment.GetProperty("offsets");
-                    double from = Math.Clamp(offsets.GetProperty("from").GetDouble() / 1000, 0, length);
-                    double to = Math.Clamp(offsets.GetProperty("to").GetDouble() / 1000, 0, length);
-                    return new KoreanCaption(start + from, start + to, segment.GetProperty("text").GetString()?.Trim() ?? "");
-                })
-                .Where(caption => caption.End > caption.Start && caption.Text.Length > 0)
-                .ToArray();
+            sourceLanguage = transcript.RootElement.TryGetProperty("result", out var result)
+                && result.TryGetProperty("language", out var language) ? language.GetString() : null;
+            captions = ReadCaptions(transcript.RootElement, start, length);
+            if (sourceLanguage == "ja" && translator is not null &&
+                captions.Any(caption => caption.Text.Any(character => character is >= '\u3041' and <= '\u30FF')) &&
+                !captions.Any(caption => HasJapaneseKanji(caption.Text)))
+            {
+                // Base Whisper can emit misspelled kana for a whole chunk. A Japanese spelling hint helps recover the words.
+                string hintedOutput = output + "-japanese";
+                await RunAsync(tools.Whisper, cancellation, "-m", tools.Model, "-l", "ja",
+                    "--prompt", "日本語の文章。漢字と句読点を適切に使います。", "-oj", "-of", hintedOutput, "-f", audio)
+                    .ConfigureAwait(false);
+                await using var hintedFile = File.OpenRead(hintedOutput + ".json");
+                using var hinted = await JsonDocument.ParseAsync(hintedFile, cancellationToken: cancellation).ConfigureAwait(false);
+                var hintedCaptions = ReadCaptions(hinted.RootElement, start, length);
+                if (hintedCaptions.Any(caption => HasJapaneseKanji(caption.Text)))
+                    captions = hintedCaptions;
+            }
         }
         finally
         {
@@ -70,15 +76,30 @@ internal sealed class KoreanCaptionGenerator : IDisposable
             catch (UnauthorizedAccessException) { }
         }
 
-        if (captions.Length == 0 || koreanSpeech)
+        if (captions.Length == 0 || sourceLanguage == "ko")
             return captions;
 
         if (translator is null)
             return captions.Where(caption => caption.Text.Any(character =>
                 character is >= '\uAC00' and <= '\uD7A3' or >= '\u1100' and <= '\u11FF' or >= '\u3130' and <= '\u318F')).ToArray();
 
-        return await translator.TranslateAsync(captions, cancellation).ConfigureAwait(false);
+        return await translator.TranslateAsync(captions, cancellation, sourceLanguage).ConfigureAwait(false);
     }
+
+    private static bool HasJapaneseKanji(string text) =>
+        text.Any(character => character is >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF');
+
+    private static KoreanCaption[] ReadCaptions(JsonElement transcript, double start, double length) =>
+        transcript.GetProperty("transcription").EnumerateArray()
+            .Select(segment =>
+            {
+                var offsets = segment.GetProperty("offsets");
+                double from = Math.Clamp(offsets.GetProperty("from").GetDouble() / 1000, 0, length);
+                double to = Math.Clamp(offsets.GetProperty("to").GetDouble() / 1000, 0, length);
+                return new KoreanCaption(start + from, start + to, segment.GetProperty("text").GetString()?.Trim() ?? "");
+            })
+            .Where(caption => caption.End > caption.Start && caption.Text.Length > 0)
+            .ToArray();
 
     internal static async Task RunAsync(string tool, CancellationToken cancellation, params string[] arguments)
     {

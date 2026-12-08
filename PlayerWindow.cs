@@ -408,6 +408,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
     private void LoadPlayback(string source, string title, bool? repeat, string? start)
     {
         StopKoreanCaptions();
+        koreanCaptionsDisabled = false;
         SetStereoMode(StereoMode.Off);
         SavePosition();
         if (player is null)
@@ -562,7 +563,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
 
         double positionNow = player.Number("time-pos");
         double duration = player.Number("duration");
-        if (koreanCaptions is not null)
+        if (!koreanCaptionsDisabled)
             UpdateKoreanCaptions(player, positionNow, duration);
         bool seekable = loaded && player.Flag("seekable");
         timeline.Enabled = seekable;

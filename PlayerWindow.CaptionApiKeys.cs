@@ -47,7 +47,8 @@ internal sealed partial class PlayerWindow
                         existing.Get(running.Provider) != updated.Get(running.Provider))
                     {
                         StopKoreanCaptions();
-                        player?.Command("show-text", "API 키를 저장했습니다. 실시간 자막을 다시 켜세요.", "3500");
+                        if (player is { } currentPlayer)
+                            ShowPlaybackMessage(currentPlayer, "API 키를 저장했습니다. 실시간 자막을 다시 켜세요.", "3500");
                     }
                 }
                 dialog.DialogResult = DialogResult.OK;

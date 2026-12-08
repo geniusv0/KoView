@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="*" Name="KoView" Language="1033" Version="1.0.33" Manufacturer="KoView"
+  <Product Id="*" Name="KoView" Language="1033" Version="1.0.35" Manufacturer="KoView"
            UpgradeCode="CC580DEB-C9A9-455E-936A-6FB795080C55">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of KoView is already installed." />
@@ -41,9 +41,7 @@
     </DirectoryRef>
     <DirectoryRef Id="ProgramMenuFolder">
       <Component Id="StartShortcut" Guid="3bbc8f3f-6ec4-4ced-b06c-e64600002268" Win64="yes">
-        <Shortcut Id="StartKoView" Name="KoView" Target="[INSTALLDIR]KoView.exe" WorkingDirectory="INSTALLDIR" Icon="AppIcon.ico">
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="KoView.Player" />
-        </Shortcut>
+        <Shortcut Id="StartKoView" Name="KoView" Target="[INSTALLDIR]KoView.exe" WorkingDirectory="INSTALLDIR" Icon="AppIcon.ico" />
         <RegistryValue Root="HKCU" Key="Software\KoView" Name="StartShortcut" Value="1" Type="integer" KeyPath="yes" />
       </Component>
     </DirectoryRef>
