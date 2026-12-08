@@ -121,7 +121,7 @@ internal sealed partial class PlayerWindow
     private void UpdateFileNavigation()
     {
         if (previousOverlay is null || nextOverlay is null || !loaded || !HasPlaylistNavigation || desktop is not null ||
-            resizingWindow || dragging || settingsMenu is not null ||
+            resizingWindow || dragging || vrDragPoint.HasValue || settingsMenu is not null ||
             !(ContainsFocus || previousOverlay.ContainsFocus || nextOverlay.ContainsFocus) ||
             WindowState == FormWindowState.Minimized || OwnedForms.Any(window => window.Modal))
         {

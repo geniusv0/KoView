@@ -140,6 +140,11 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
                 Try(CancelNetworkRetry);
         };
         video.Controls.Add(empty);
+        video.MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                BeginVrDrag();
+        };
         Controls.Add(video);
         Controls.Add(controls);
         Controls.Add(bar);
@@ -162,7 +167,11 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
             if (loaded && player?.Flag("seekable") == true)
                 Try(() => player.Command("seek", (timeline.Value / 100d).ToString(CultureInfo.InvariantCulture), "absolute-percent+exact"));
         };
-        Deactivate += (_, _) => held = Keys.None;
+        Deactivate += (_, _) =>
+        {
+            held = Keys.None;
+            vrDragPoint = null;
+        };
         timer.Tick += (_, _) => Try(UpdatePlayback);
         timer.Start();
         Application.AddMessageFilter(this);
@@ -456,6 +465,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         UpdateFolderPlaylist();
         UpdateFileNavigation();
         Point cursorPosition = Cursor.Position;
+        UpdateVrDrag(cursorPosition);
         if (autoHideChrome && desktop is null && !fullscreen && !resizingWindow && cursorPosition != lastCursorPosition &&
             Form.ActiveForm == this && Bounds.Contains(cursorPosition))
         {
@@ -466,7 +476,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         lastCursorPosition = cursorPosition;
 
         if (autoHideChrome && desktop is null && !fullscreen && loaded && bar.Visible &&
-            !dragging && !resizingWindow && settingsMenu?.Visible != true && Environment.TickCount64 >= chromeDeadline)
+            !dragging && !vrDragPoint.HasValue && !resizingWindow &&
+            settingsMenu?.Visible != true && Environment.TickCount64 >= chromeDeadline)
             SetChromeVisible(false);
 
         if (desktop is not null && ++ticks % 20 == 0)
@@ -1207,6 +1218,8 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         // The native libmpv window can receive mouse input on another thread.
         if (message.Msg == 0x0210 && (message.WParam.ToInt64() & 0xffff) == 0x0204)
             RequestSettings();
+        if (message.Msg == 0x0210 && (message.WParam.ToInt64() & 0xffff) == 0x0201)
+            BeginVrDrag();
         if (message.Msg is 0x0083 or 0x0085) // WM_NCCALCSIZE or WM_NCPAINT
         {
             // Keep the full client area and let KoView paint its custom frame.

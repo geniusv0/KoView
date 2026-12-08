@@ -34,10 +34,10 @@ internal sealed partial class PlayerWindow
             return;
 
         string? source = path;
-        if (provider != CaptionProvider.Local && !approvedCaptionProviders.Contains(provider))
+        if (provider is CaptionProvider.OpenAI or CaptionProvider.Claude && !approvedCaptionProviders.Contains(provider))
         {
             var answer = MessageBox.Show(this,
-                $"Whisper로 인식한 자막 텍스트를 {provider} API로 보내 한국어로 번역합니다. API 사용량에 따라 요금이 발생할 수 있습니다.\n\n실시간 자막을 켤까요?",
+                $"Whisper로 인식한 외국어 자막을 {provider} API로 보내 한국어로 번역합니다. API 사용량에 따라 요금이 발생할 수 있습니다.\n\n실시간 자막을 켤까요?",
                 "실시간 한국어 자막", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes)
                 return;

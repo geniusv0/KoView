@@ -50,10 +50,20 @@ internal sealed partial class PlayerWindow
         var subtitles = TrackMenu("자막", "sub", "sid");
         subtitles.DropDownItems.Add(new ToolStripSeparator());
         AddAction(subtitles, "외부 자막 열기…", () => BeginInvoke(() => Try(OpenSubtitles)));
-        var liveKorean = new ToolStripMenuItem("실시간 한국어 자막") { Enabled = CanGenerateKoreanCaptions || koreanCaptions is not null };
-        foreach (var provider in new[] { CaptionProvider.Local, CaptionProvider.OpenAI, CaptionProvider.Claude })
+        var liveKorean = new ToolStripMenuItem("실시간 한국어 자막")
         {
-            var option = AddAction(liveKorean, provider == CaptionProvider.Local ? "로컬 번역 (Qwen3-4B)" : provider.ToString(),
+            Enabled = CanGenerateKoreanCaptions || koreanCaptions is not null,
+            Checked = koreanCaptions is not null
+        };
+        foreach (var (provider, label) in new[]
+        {
+            (CaptionProvider.KoreanSpeech, "한국어 받아쓰기"),
+            (CaptionProvider.Local, "로컬 번역 (Qwen3-4B)"),
+            (CaptionProvider.OpenAI, "OpenAI"),
+            (CaptionProvider.Claude, "Claude")
+        })
+        {
+            var option = AddAction(liveKorean, label,
                 () => BeginInvoke(() => Try(() => ToggleKoreanCaptions(provider))));
             option.Checked = koreanCaptions?.Provider == provider;
         }
@@ -95,7 +105,13 @@ internal sealed partial class PlayerWindow
         if (player is not { } current || !menu.Enabled)
             return menu;
         string? selected = current.Get(property);
-        AddAction(menu, "끄기", () => current.Set(property, "no")).Checked = selected is "no" or null;
+        bool subtitles = type == "sub";
+        AddAction(menu, "끄기", () =>
+        {
+            current.Set(property, "no");
+            if (subtitles)
+                StopKoreanCaptions();
+        }).Checked = (selected is "no" or null) && (!subtitles || koreanCaptions is null);
         for (int i = 0; i < current.Number("track-list/count"); i++)
         {
             string track = $"track-list/{i}/";
@@ -148,7 +164,7 @@ internal sealed partial class PlayerWindow
         if (stereoMode != StereoMode.Off)
         {
             replacement.Set("hwdec", "auto-copy");
-            replacement.Command("vf", "add", StereoFilter(stereoMode));
+            replacement.Command("vf", "add", StereoFilter(stereoMode, vrYaw, vrPitch));
         }
         foreach (string property in new[] { "volume", "mute", "speed", "sub-delay", "ab-loop-a", "ab-loop-b" })
             if (previous.Get(property) is { } value)

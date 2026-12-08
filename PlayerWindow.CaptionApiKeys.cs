@@ -43,7 +43,7 @@ internal sealed partial class PlayerWindow
                 if (updated != current)
                 {
                     store.Save(updated);
-                    if (koreanCaptions is { Provider: not CaptionProvider.Local } running &&
+                    if (koreanCaptions is { Provider: CaptionProvider.OpenAI or CaptionProvider.Claude } running &&
                         existing.Get(running.Provider) != updated.Get(running.Provider))
                     {
                         StopKoreanCaptions();

@@ -9,12 +9,15 @@ internal sealed record KoreanCaption(double Start, double End, string Text);
 internal sealed class KoreanCaptionGenerator : IDisposable
 {
     private readonly CaptionTools tools;
-    private readonly CaptionTranslator translator;
+    private readonly CaptionTranslator? translator;
 
     public KoreanCaptionGenerator(CaptionProvider provider, bool useGpu = false)
     {
+        Provider = provider;
         tools = CaptionToolsInstaller.Default.Installed
             ?? new CaptionTools(FindTool("ffmpeg.exe"), FindTool("whisper-cli.exe"), ReadModelPath());
+        if (provider == CaptionProvider.KoreanSpeech)
+            return;
         translator = provider == CaptionProvider.Local
             ? new CaptionTranslator((useGpu ? CaptionToolsInstaller.Default.GpuTranslation : CaptionToolsInstaller.Default.LocalTranslation)
                 ?? throw new InvalidOperationException(useGpu
@@ -22,13 +25,14 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                     : "설정 메뉴에서 ‘로컬 번역 설치…’를 먼저 선택하세요."))
             : new CaptionTranslator(provider);
     }
-    public CaptionProvider Provider => translator.Provider;
-    public void Dispose() => translator.Dispose();
+    public CaptionProvider Provider { get; }
+    public void Dispose() => translator?.Dispose();
 
     public async Task<KoreanCaption[]> GenerateAsync(string source, int stream, double start, double length,
         CancellationToken cancellation)
     {
         KoreanCaption[] captions;
+        bool koreanSpeech;
         var directory = Directory.CreateTempSubdirectory("KoView-captions-");
         try
         {
@@ -46,6 +50,8 @@ internal sealed class KoreanCaptionGenerator : IDisposable
                 .ConfigureAwait(false);
             await using var file = File.OpenRead(output + ".json");
             using var transcript = await JsonDocument.ParseAsync(file, cancellationToken: cancellation).ConfigureAwait(false);
+            koreanSpeech = transcript.RootElement.TryGetProperty("result", out var result)
+                && result.TryGetProperty("language", out var language) && language.GetString() == "ko";
             captions = transcript.RootElement.GetProperty("transcription").EnumerateArray()
                 .Select(segment =>
                 {
@@ -64,8 +70,12 @@ internal sealed class KoreanCaptionGenerator : IDisposable
             catch (UnauthorizedAccessException) { }
         }
 
-        if (captions.Length == 0)
+        if (captions.Length == 0 || koreanSpeech)
             return captions;
+
+        if (translator is null)
+            return captions.Where(caption => caption.Text.Any(character =>
+                character is >= '\uAC00' and <= '\uD7A3' or >= '\u1100' and <= '\u11FF' or >= '\u3130' and <= '\u318F')).ToArray();
 
         return await translator.TranslateAsync(captions, cancellation).ConfigureAwait(false);
     }

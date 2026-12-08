@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace KoVideo;
 
-internal enum CaptionProvider { OpenAI, Claude, Local }
+internal enum CaptionProvider { OpenAI, Claude, Local, KoreanSpeech }
 
 internal sealed class CaptionTranslator : IDisposable
 {
