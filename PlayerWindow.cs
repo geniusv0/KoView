@@ -182,10 +182,7 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
                 Try(RestoreSession);
                 return;
             }
-            if (Uri.TryCreate(initialFile, UriKind.Absolute, out var url) && YouTubeWindow.Parse(url) is { } selection)
-                Try(() => ShowYouTube(selection));
-            else
-                Try(() => Open(initialFile));
+            OpenArgument(initialFile);
         };
         FormClosing += (_, _) =>
         {
@@ -257,6 +254,14 @@ internal sealed partial class PlayerWindow : Form, IMessageFilter
         using var dialog = new OpenFileDialog { Filter = $"영상 및 사진|{VideoPatterns};{PhotoPatterns}|영상 파일|{VideoPatterns}|사진 파일|{PhotoPatterns}|모든 파일|*.*" };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             Open(dialog.FileName);
+    }
+
+    internal void OpenArgument(string file)
+    {
+        if (Uri.TryCreate(file, UriKind.Absolute, out var url) && YouTubeWindow.Parse(url) is { } selection)
+            Try(() => ShowYouTube(selection));
+        else
+            Try(() => Open(file));
     }
 
     private void Open(string file)
